@@ -151,6 +151,11 @@ class HiveDataSource : public DataSource {
   // filterEvalCtx_.selectedIndices and selectedBits are not updated.
   vector_size_t evaluateRemainingFilter(RowVectorPtr& rowVector);
 
+  // Applies deferred subfield filters to the output vector after reading.
+  // Used when deferFilterApplication_ is enabled.
+  // Returns number of rows that passed all subfield filters.
+  vector_size_t applyDeferredSubfieldFilters(RowVectorPtr& rowVector);
+
   bolt::RowTypePtr getRowTypeForFile(
       std::shared_ptr<PaimonConnectorSplit> split);
 
@@ -227,6 +232,13 @@ class HiveDataSource : public DataSource {
 
   int32_t parquetRepDefMemoryLimit_{16UL << 20};
   int32_t decodeRepDefPageCount_{10};
+
+  // When deferred filter application is enabled, stores the subfield filters
+  // that would normally be pushed down to column readers.
+  SubfieldFilters deferredSubfieldFilters_;
+
+  // Whether filter application is deferred to post-read.
+  bool deferFilterApplication_{false};
 };
 
 } // namespace bytedance::bolt::connector::hive

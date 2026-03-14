@@ -715,6 +715,12 @@ class QueryConfig {
   static constexpr const char* kMapSubscriptFilterPushdown =
       "map_subscript_filter_pushdown";
 
+  /// When enabled, subfield and remaining filters are not pushed down to
+  /// column readers. Instead, all filters are applied after data is fully
+  /// read, at the end of HiveDataSource::next().
+  static constexpr const char* kDeferFilterApplication =
+      "defer_filter_application";
+
   static constexpr const char* kDynamicConcurrencyAdjustmentEnabled =
       "dynamic_concurrency_adjustment_enabled";
 
@@ -1608,6 +1614,13 @@ class QueryConfig {
   /// Map subscript filter pushdown is enabled by default.
   bool mapSubscriptFilterPushdownEnabled() const {
     return get<bool>(kMapSubscriptFilterPushdown, false);
+  }
+
+  /// Returns whether deferred filter application is enabled.
+  /// When true, subfield and remaining filters are applied post-read
+  /// instead of being pushed down to column readers.
+  bool deferFilterApplicationEnabled() const {
+    return get<bool>(kDeferFilterApplication, false);
   }
 
   int32_t queryMemoryReclaimerPriority() const {

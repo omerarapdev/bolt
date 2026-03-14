@@ -45,6 +45,8 @@
 #include "bolt/dwio/common/ReaderFactory.h"
 #include "bolt/dwio/common/exception/Exception.h"
 #include "bolt/expression/FieldReference.h"
+#include "bolt/type/filter/FilterUtil.h"
+#include "bolt/vector/DecodedVector.h"
 namespace bytedance::bolt::connector::hive {
 
 class HiveTableHandle;
@@ -135,14 +137,42 @@ HiveDataSource::HiveDataSource(
     checkColumnNameLowerCase(hiveTableHandle_->remainingFilter());
   }
 
+  deferFilterApplication_ = queryConfig.deferFilterApplicationEnabled();
+
   SubfieldFilters filters;
-  for (const auto& [k, v] : hiveTableHandle_->subfieldFilters()) {
-    filters.emplace(k.clone(), v->clone());
-  }
   auto remainingFilter = hiveTableHandle_->remainingFilter();
-  if (hiveTableHandle_->isFilterPushdownEnabled()) {
-    remainingFilter = hive::extractFiltersFromRemainingFilter(
-        hiveTableHandle_->remainingFilter(), expressionEvaluator_, filters);
+
+  if (deferFilterApplication_) {
+    // Store subfield filters for post-read application; don't push to ScanSpec.
+    folly::F14FastSet<std::string> readerColumnNames(
+        readerRowNames.begin(), readerRowNames.end());
+    for (const auto& [k, v] : hiveTableHandle_->subfieldFilters()) {
+      deferredSubfieldFilters_.emplace(k.clone(), v->clone());
+      // Ensure filter-only columns are included in readerOutputType_ so that
+      // their data is read and available for post-read filter application.
+      const auto& colName = getColumnName(k);
+      if (readerColumnNames.count(colName) == 0) {
+        readerColumnNames.insert(colName);
+        auto dataColumns = hiveTableHandle_->dataColumns();
+        if (dataColumns) {
+          auto idx = dataColumns->getChildIdxIfExists(colName);
+          if (idx.has_value()) {
+            readerRowNames.push_back(colName);
+            readerRowTypes.push_back(dataColumns->childAt(idx.value()));
+          }
+        }
+      }
+    }
+    // Keep remainingFilter intact (don't extract subfield filters from it).
+  } else {
+    // Original behavior: push filters down to column readers.
+    for (const auto& [k, v] : hiveTableHandle_->subfieldFilters()) {
+      filters.emplace(k.clone(), v->clone());
+    }
+    if (hiveTableHandle_->isFilterPushdownEnabled()) {
+      remainingFilter = hive::extractFiltersFromRemainingFilter(
+          hiveTableHandle_->remainingFilter(), expressionEvaluator_, filters);
+    }
   }
 
   std::vector<common::Subfield> remainingFilterSubfields;
@@ -662,6 +692,39 @@ std::optional<RowVectorPtr> HiveDataSource::next(
     // or it passes on all rows, leave this as null and let exec::wrap skip
     // wrapping the results.
     BufferPtr remainingIndices;
+
+    // Apply deferred subfield filters first (when enabled).
+    if (deferFilterApplication_ && !deferredSubfieldFilters_.empty()) {
+      rowsRemaining = applyDeferredSubfieldFilters(rowVector);
+      BOLT_CHECK_LE(rowsRemaining, rowsScanned);
+      if (rowsRemaining == 0) {
+        output_->prepareForReuse();
+        return getEmptyOutput();
+      }
+
+      if (rowsRemaining < rowVector->size()) {
+        remainingIndices = filterEvalCtx_.selectedIndices;
+        // Re-wrap rowVector to contain only passing rows so that the
+        // remaining filter (if any) evaluates only on passing rows.
+        std::vector<VectorPtr> children(rowVector->childrenSize());
+        for (int i = 0; i < rowVector->childrenSize(); ++i) {
+          children[i] = exec::wrapChild(
+              rowsRemaining, remainingIndices, rowVector->childAt(i));
+        }
+        rowVector = std::make_shared<RowVector>(
+            pool_,
+            rowVector->type(),
+            BufferPtr(nullptr),
+            rowsRemaining,
+            std::move(children));
+        // Update output_ so that evaluateRemainingFilter (which uses
+        // output_->size() for filterRows_) sees the correct row count.
+        output_ = rowVector;
+        // Reset remainingIndices since we already re-wrapped.
+        remainingIndices = nullptr;
+      }
+    }
+
     if (remainingFilterExprSet_) {
       rowsRemaining = evaluateRemainingFilter(rowVector);
       BOLT_CHECK_LE(rowsRemaining, rowsScanned);
@@ -833,6 +896,101 @@ int64_t HiveDataSource::estimatedRowSize() {
     return kUnknownRowSize;
   }
   return splitReader_->estimatedRowSize();
+}
+
+vector_size_t HiveDataSource::applyDeferredSubfieldFilters(
+    RowVectorPtr& rowVector) {
+  if (deferredSubfieldFilters_.empty()) {
+    return rowVector->size();
+  }
+
+  auto numRows = rowVector->size();
+  SelectivityVector passingRows(numRows);
+
+  for (const auto& [subfield, filter] : deferredSubfieldFilters_) {
+    const auto& columnName = getColumnName(subfield);
+    auto columnIndex = readerOutputType_->getChildIdxIfExists(columnName);
+    if (!columnIndex.has_value()) {
+      // Column not found - if filter doesn't accept null, no rows pass.
+      if (!filter->testNull()) {
+        return 0;
+      }
+      continue;
+    }
+
+    auto& columnVector = rowVector->childAt(columnIndex.value());
+    DecodedVector decoded(*columnVector, passingRows);
+    auto typeKind = columnVector->typeKind();
+
+    passingRows.applyToSelected([&](auto row) {
+      if (decoded.isNullAt(row)) {
+        if (!filter->testNull()) {
+          passingRows.setValid(row, false);
+        }
+        return;
+      }
+      bool pass = false;
+      switch (typeKind) {
+        case TypeKind::BIGINT:
+          pass = common::applyFilter(*filter, decoded.valueAt<int64_t>(row));
+          break;
+        case TypeKind::INTEGER:
+          pass = common::applyFilter(*filter, decoded.valueAt<int32_t>(row));
+          break;
+        case TypeKind::SMALLINT:
+          pass = common::applyFilter(*filter, decoded.valueAt<int16_t>(row));
+          break;
+        case TypeKind::TINYINT:
+          pass = common::applyFilter(*filter, decoded.valueAt<int8_t>(row));
+          break;
+        case TypeKind::BOOLEAN:
+          pass = common::applyFilter(*filter, decoded.valueAt<bool>(row));
+          break;
+        case TypeKind::REAL:
+          pass = common::applyFilter(*filter, decoded.valueAt<float>(row));
+          break;
+        case TypeKind::DOUBLE:
+          pass = common::applyFilter(*filter, decoded.valueAt<double>(row));
+          break;
+        case TypeKind::VARCHAR:
+        case TypeKind::VARBINARY:
+          pass =
+              common::applyFilter(*filter, decoded.valueAt<StringView>(row));
+          break;
+        case TypeKind::TIMESTAMP:
+          pass =
+              common::applyFilter(*filter, decoded.valueAt<Timestamp>(row));
+          break;
+        case TypeKind::HUGEINT:
+          pass = common::applyFilter(*filter, decoded.valueAt<int128_t>(row));
+          break;
+        default:
+          pass = true;
+          break;
+      }
+      if (!pass) {
+        passingRows.setValid(row, false);
+      }
+    });
+    passingRows.updateBounds();
+
+    if (!passingRows.hasSelections()) {
+      return 0;
+    }
+  }
+
+  auto numPassed = passingRows.countSelected();
+  if (numPassed == numRows) {
+    return numPassed;
+  }
+
+  // Build selected indices for filterEvalCtx_.
+  auto* rawIndices =
+      filterEvalCtx_.getRawSelectedIndices(numPassed, pool_);
+  vector_size_t idx = 0;
+  passingRows.applyToSelected(
+      [&](auto row) { rawIndices[idx++] = row; });
+  return numPassed;
 }
 
 vector_size_t HiveDataSource::evaluateRemainingFilter(RowVectorPtr& rowVector) {

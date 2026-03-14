@@ -3076,6 +3076,217 @@ TEST_F(TableScanTest, remainingFilter) {
       "SELECT * FROM tmp WHERE not (c0 > 0 or c1 > c0)");
 }
 
+TEST_F(TableScanTest, deferFilterApplication) {
+  auto rowType = ROW(
+      {"c0", "c1", "c2", "c3"}, {BIGINT(), INTEGER(), DOUBLE(), BOOLEAN()});
+  auto filePaths = makeFilePaths(10);
+  auto vectors = makeVectors(10, 1'000, rowType);
+  for (int32_t i = 0; i < vectors.size(); i++) {
+    writeToFile(filePaths[i]->path, vectors[i]);
+  }
+  createDuckDbTable(vectors);
+
+  // Test 1: Subfield filters only with deferred application.
+  // c0 >= 0 (subfield filter applied post-read instead of during column read).
+  {
+    SubfieldFilters subfieldFilters =
+        SubfieldFiltersBuilder()
+            .add("c0", greaterThanOrEqual(0))
+            .build();
+    auto tableHandle = makeTableHandle(
+        std::move(subfieldFilters), nullptr, "hive_table", rowType);
+    auto assignments = allRegularColumns(rowType);
+
+    AssertQueryBuilder(
+        PlanBuilder()
+            .startTableScan()
+            .outputType(rowType)
+            .tableHandle(tableHandle)
+            .assignments(assignments)
+            .endTableScan()
+            .planNode(),
+        duckDbQueryRunner_)
+        .config(core::QueryConfig::kDeferFilterApplication, true)
+        .splits(makeHiveConnectorSplits(filePaths))
+        .assertResults("SELECT * FROM tmp WHERE c0 >= 0");
+  }
+
+  // Test 2: Remaining filter only with deferred application.
+  {
+    AssertQueryBuilder(
+        PlanBuilder(pool_.get())
+            .startTableScan()
+            .outputType(rowType)
+            .remainingFilter("c1 > c0")
+            .endTableScan()
+            .planNode(),
+        duckDbQueryRunner_)
+        .config(core::QueryConfig::kDeferFilterApplication, true)
+        .splits(makeHiveConnectorSplits(filePaths))
+        .assertResults("SELECT * FROM tmp WHERE c1 > c0");
+  }
+
+  // Test 3: Both subfield filters and remaining filter with deferred
+  // application.
+  {
+    SubfieldFilters subfieldFilters =
+        SubfieldFiltersBuilder()
+            .add("c0", greaterThanOrEqual(0))
+            .build();
+    auto remainingFilter =
+        parseExpr("c1 > 0::INTEGER", rowType);
+    auto tableHandle = makeTableHandle(
+        std::move(subfieldFilters), remainingFilter, "hive_table", rowType);
+    auto assignments = allRegularColumns(rowType);
+
+    AssertQueryBuilder(
+        PlanBuilder()
+            .startTableScan()
+            .outputType(rowType)
+            .tableHandle(tableHandle)
+            .assignments(assignments)
+            .endTableScan()
+            .planNode(),
+        duckDbQueryRunner_)
+        .config(core::QueryConfig::kDeferFilterApplication, true)
+        .splits(makeHiveConnectorSplits(filePaths))
+        .assertResults("SELECT * FROM tmp WHERE c0 >= 0 AND c1 > 0");
+  }
+
+  // Test 4: Multiple subfield filters on different columns.
+  {
+    SubfieldFilters subfieldFilters =
+        SubfieldFiltersBuilder()
+            .add("c0", greaterThanOrEqual(0))
+            .add("c3", std::make_unique<common::BoolValue>(true, false))
+            .build();
+    auto tableHandle = makeTableHandle(
+        std::move(subfieldFilters), nullptr, "hive_table", rowType);
+    auto assignments = allRegularColumns(rowType);
+
+    AssertQueryBuilder(
+        PlanBuilder()
+            .startTableScan()
+            .outputType(rowType)
+            .tableHandle(tableHandle)
+            .assignments(assignments)
+            .endTableScan()
+            .planNode(),
+        duckDbQueryRunner_)
+        .config(core::QueryConfig::kDeferFilterApplication, true)
+        .splits(makeHiveConnectorSplits(filePaths))
+        .assertResults("SELECT * FROM tmp WHERE c0 >= 0 AND c3");
+  }
+
+  // Test 5: Verify deferred filter produces same results as DuckDB for a
+  // restrictive filter (may eliminate all or most rows depending on random data).
+  {
+    SubfieldFilters subfieldFilters =
+        SubfieldFiltersBuilder()
+            .add("c0", lessThanOrEqual(-99999))
+            .build();
+    auto tableHandle = makeTableHandle(
+        std::move(subfieldFilters), nullptr, "hive_table", rowType);
+    auto assignments = allRegularColumns(rowType);
+
+    AssertQueryBuilder(
+        PlanBuilder()
+            .startTableScan()
+            .outputType(rowType)
+            .tableHandle(tableHandle)
+            .assignments(assignments)
+            .endTableScan()
+            .planNode(),
+        duckDbQueryRunner_)
+        .config(core::QueryConfig::kDeferFilterApplication, true)
+        .splits(makeHiveConnectorSplits(filePaths))
+        .assertResults("SELECT * FROM tmp WHERE c0 <= -99999");
+  }
+
+  // Test 6: Subfield filter on column not in projection (filter-only column).
+  {
+    SubfieldFilters subfieldFilters =
+        SubfieldFiltersBuilder()
+            .add("c0", greaterThanOrEqual(0))
+            .build();
+    auto tableHandle = makeTableHandle(
+        std::move(subfieldFilters), nullptr, "hive_table", rowType);
+    ColumnHandleMap assignments = {
+        {"c1", regularColumn("c1", INTEGER())},
+        {"c2", regularColumn("c2", DOUBLE())}};
+
+    AssertQueryBuilder(
+        PlanBuilder()
+            .startTableScan()
+            .outputType(ROW({"c1", "c2"}, {INTEGER(), DOUBLE()}))
+            .tableHandle(tableHandle)
+            .dataColumns(rowType)
+            .assignments(assignments)
+            .endTableScan()
+            .planNode(),
+        duckDbQueryRunner_)
+        .config(core::QueryConfig::kDeferFilterApplication, true)
+        .splits(makeHiveConnectorSplits(filePaths))
+        .assertResults("SELECT c1, c2 FROM tmp WHERE c0 >= 0");
+  }
+
+  // Test 7: Verify deferred produces same results as pushdown.
+  {
+    SubfieldFilters subfieldFilters =
+        SubfieldFiltersBuilder()
+            .add("c0", greaterThanOrEqual(0))
+            .add("c3", std::make_unique<common::BoolValue>(true, false))
+            .build();
+    auto remainingFilter =
+        parseExpr("c1 > 0::INTEGER", rowType);
+    auto tableHandle = makeTableHandle(
+        std::move(subfieldFilters), remainingFilter, "hive_table", rowType);
+    auto assignments = allRegularColumns(rowType);
+
+    auto plan = PlanBuilder()
+                    .startTableScan()
+                    .outputType(rowType)
+                    .tableHandle(tableHandle)
+                    .assignments(assignments)
+                    .endTableScan()
+                    .planNode();
+
+    // Run with pushdown (default).
+    auto pushdownResult = AssertQueryBuilder(plan)
+                              .splits(makeHiveConnectorSplits(filePaths))
+                              .copyResults(pool());
+
+    // Rebuild since tableHandle was moved.
+    subfieldFilters = SubfieldFiltersBuilder()
+                          .add("c0", greaterThanOrEqual(0))
+                          .add("c3", std::make_unique<common::BoolValue>(
+                                         true, false))
+                          .build();
+    remainingFilter = parseExpr("c1 > 0::INTEGER", rowType);
+    tableHandle = makeTableHandle(
+        std::move(subfieldFilters), remainingFilter, "hive_table", rowType);
+    assignments = allRegularColumns(rowType);
+
+    plan = PlanBuilder()
+               .startTableScan()
+               .outputType(rowType)
+               .tableHandle(tableHandle)
+               .assignments(assignments)
+               .endTableScan()
+               .planNode();
+
+    // Run with deferred filter application.
+    auto deferredResult =
+        AssertQueryBuilder(plan)
+            .config(core::QueryConfig::kDeferFilterApplication, true)
+            .splits(makeHiveConnectorSplits(filePaths))
+            .copyResults(pool());
+
+    // Both should produce the same number of rows.
+    EXPECT_EQ(pushdownResult->size(), deferredResult->size());
+  }
+}
+
 TEST_F(TableScanTest, remainingFilterSkippedStrides) {
   auto rowType = ROW({{"c0", BIGINT()}, {"c1", BIGINT()}});
   std::vector<RowVectorPtr> vectors(3);
