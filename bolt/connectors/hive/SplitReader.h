@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "bolt/common/base/SortOrderMetadata.h"
 #include "bolt/connectors/hive/FileHandle.h"
 #include "bolt/connectors/hive/HiveConnectorSplit.h"
 #include "bolt/connectors/hive/HiveSplitReaderBase.h"
@@ -139,6 +140,10 @@ class SplitReader : public HiveSplitReaderBase {
   bool allPrefetchIssued() const;
 
   std::string toString() const;
+
+  /// Returns the file-level sort order if the underlying reader is a
+  /// ParquetReader and all row groups have consistent sorting_columns metadata.
+  std::vector<SortColumnInfo> fileSortOrder() const;
 
   memory::MemoryPool* pool() {
     return pool_;

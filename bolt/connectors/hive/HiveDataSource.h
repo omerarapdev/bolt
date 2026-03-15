@@ -227,6 +227,10 @@ class HiveDataSource : public DataSource {
 
   int32_t parquetRepDefMemoryLimit_{16UL << 20};
   int32_t decodeRepDefPageCount_{10};
+
+  // Sort order metadata from the current parquet file, if available.
+  // Used to annotate output RowVectors for downstream sort elimination.
+  std::optional<SortOrderMetadata> fileSortOrder_;
 };
 
 } // namespace bytedance::bolt::connector::hive

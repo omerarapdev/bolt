@@ -39,6 +39,8 @@
 #include "bolt/connectors/hive/PaimonMetadataColumn.h"
 #include "bolt/connectors/hive/TableHandle.h"
 #include "bolt/dwio/common/ReaderFactory.h"
+#include "bolt/dwio/parquet/reader/ParquetReader.h"
+#include "bolt/dwio/parquet/reader/SortOrderInfo.h"
 #include "bolt/dwio/paimon/deletionvectors/DeletionFileReader.h"
 #include "bolt/type/Conversions.h"
 
@@ -671,6 +673,18 @@ std::string SplitReader::toString() const {
       fmt::join(keys, " "),
       static_cast<const void*>(baseReader_.get()),
       static_cast<const void*>(baseRowReader_.get()));
+}
+
+std::vector<SortColumnInfo> SplitReader::fileSortOrder() const {
+  if (!baseReader_) {
+    return {};
+  }
+  auto* parquetReader =
+      dynamic_cast<parquet::ParquetReader*>(baseReader_.get());
+  if (!parquetReader) {
+    return {};
+  }
+  return parquet::getFileSortOrder(parquetReader->fileMetaData());
 }
 
 } // namespace bytedance::bolt::connector::hive

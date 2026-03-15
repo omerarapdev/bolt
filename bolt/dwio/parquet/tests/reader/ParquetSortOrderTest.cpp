@@ -18,6 +18,7 @@
 #include "bolt/dwio/parquet/reader/ParquetReader.h"
 #include "bolt/dwio/parquet/writer/Writer.h"
 #include "bolt/exec/tests/utils/AssertQueryBuilder.h"
+#include "bolt/exec/tests/utils/Cursor.h"
 #include "bolt/exec/tests/utils/HiveConnectorTestBase.h"
 #include "bolt/exec/tests/utils/PlanBuilder.h"
 #include "bolt/functions/prestosql/window/WindowFunctionsRegistration.h"
@@ -496,11 +497,102 @@ TEST_F(ParquetSortOrderTest, FileSortOrder_NoneSorted) {
 // Layer 3: TableScan Attaches Sort Metadata to RowVector
 // ===========================================================================
 
-// TODO: Enable once TableScan sort metadata attachment is implemented.
-// TEST_F(ParquetSortOrderTest, TableScan_AttachesSortMetadata_GloballySorted)
-// TEST_F(ParquetSortOrderTest, TableScan_AttachesSortMetadata_IndividuallySorted)
-// TEST_F(ParquetSortOrderTest, TableScan_NoMetadata_OneSorted)
-// TEST_F(ParquetSortOrderTest, TableScan_NoMetadata_NoneSorted)
+TEST_F(ParquetSortOrderTest, TableScan_AttachesSortMetadata_GloballySorted) {
+  loadScenario(globalSortedFile_, globalSortedData_);
+  auto plan = PlanBuilder().tableScan(testSchema()).planNode();
+  CursorParameters params;
+  params.planNode = plan;
+  params.maxDrivers = 1;
+  params.copyResult = false;
+  auto cursor = TaskCursor::create(params);
+  for (auto& split : splits_) {
+    cursor->task()->addSplit(
+        "0", exec::Split(std::shared_ptr(split)));
+  }
+  cursor->task()->noMoreSplits("0");
+  bool found = false;
+  while (cursor->moveNext()) {
+    auto* batch = cursor->current().get();
+    if (batch->size() > 0) {
+      ASSERT_TRUE(batch->sortOrder().has_value())
+          << "Sort metadata missing on output batch";
+      EXPECT_EQ(batch->sortOrder()->scope, SortOrderMetadata::Scope::kGlobal);
+      ASSERT_EQ(batch->sortOrder()->sortKeys.size(), 1);
+      EXPECT_EQ(batch->sortOrder()->sortKeys[0].columnIndex, 0);
+      EXPECT_TRUE(batch->sortOrder()->sortKeys[0].ascending);
+      EXPECT_FALSE(batch->sortOrder()->sortKeys[0].nullsFirst);
+      found = true;
+    }
+  }
+  ASSERT_TRUE(found) << "No non-empty batches returned";
+}
+
+TEST_F(ParquetSortOrderTest, TableScan_AttachesSortMetadata_IndividuallySorted) {
+  loadScenario(perRgSortedFile_, perRgSortedData_);
+  auto plan = PlanBuilder().tableScan(testSchema()).planNode();
+  CursorParameters params;
+  params.planNode = plan;
+  params.maxDrivers = 1;
+  params.copyResult = false;
+  auto cursor = TaskCursor::create(params);
+  for (auto& split : splits_) {
+    cursor->task()->addSplit(
+        "0", exec::Split(std::shared_ptr(split)));
+  }
+  cursor->task()->noMoreSplits("0");
+  bool found = false;
+  while (cursor->moveNext()) {
+    auto* batch = cursor->current().get();
+    if (batch->size() > 0) {
+      ASSERT_TRUE(batch->sortOrder().has_value());
+      EXPECT_EQ(batch->sortOrder()->scope, SortOrderMetadata::Scope::kGlobal);
+      found = true;
+    }
+  }
+  ASSERT_TRUE(found);
+}
+
+TEST_F(ParquetSortOrderTest, TableScan_NoMetadata_OneSorted) {
+  loadScenario(oneSortedFile_, oneSortedData_);
+  auto plan = PlanBuilder().tableScan(testSchema()).planNode();
+  CursorParameters params;
+  params.planNode = plan;
+  params.maxDrivers = 1;
+  params.copyResult = false;
+  auto cursor = TaskCursor::create(params);
+  for (auto& split : splits_) {
+    cursor->task()->addSplit(
+        "0", exec::Split(std::shared_ptr(split)));
+  }
+  cursor->task()->noMoreSplits("0");
+  while (cursor->moveNext()) {
+    auto* batch = cursor->current().get();
+    if (batch->size() > 0) {
+      EXPECT_FALSE(batch->sortOrder().has_value());
+    }
+  }
+}
+
+TEST_F(ParquetSortOrderTest, TableScan_NoMetadata_NoneSorted) {
+  loadScenario(unsortedFile_, unsortedData_);
+  auto plan = PlanBuilder().tableScan(testSchema()).planNode();
+  CursorParameters params;
+  params.planNode = plan;
+  params.maxDrivers = 1;
+  params.copyResult = false;
+  auto cursor = TaskCursor::create(params);
+  for (auto& split : splits_) {
+    cursor->task()->addSplit(
+        "0", exec::Split(std::shared_ptr(split)));
+  }
+  cursor->task()->noMoreSplits("0");
+  while (cursor->moveNext()) {
+    auto* batch = cursor->current().get();
+    if (batch->size() > 0) {
+      EXPECT_FALSE(batch->sortOrder().has_value());
+    }
+  }
+}
 
 // ===========================================================================
 // Layer 3.5: Operator Sort Order Propagation

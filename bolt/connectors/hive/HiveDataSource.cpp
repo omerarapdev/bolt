@@ -585,6 +585,17 @@ void HiveDataSource::addSplit(
   }
 
   splitReader_ = createConfiguredSplitReader(split, false);
+
+  // Extract sort order metadata from parquet files for downstream
+  // sort elimination optimizations.
+  fileSortOrder_.reset();
+  if (auto* sr = dynamic_cast<SplitReader*>(splitReader_.get())) {
+    auto sortKeys = sr->fileSortOrder();
+    if (!sortKeys.empty()) {
+      fileSortOrder_ = SortOrderMetadata{
+          std::move(sortKeys), SortOrderMetadata::Scope::kGlobal};
+    }
+  }
 }
 
 vector_size_t getLength(std::shared_ptr<ConnectorSplit>& split) {
@@ -695,8 +706,12 @@ std::optional<RowVectorPtr> HiveDataSource::next(
           exec::wrapChild(rowsRemaining, remainingIndices, child));
     }
 
-    return std::make_shared<RowVector>(
+    auto result = std::make_shared<RowVector>(
         pool_, outputType_, BufferPtr(nullptr), rowsRemaining, outputColumns);
+    if (fileSortOrder_.has_value()) {
+      result->setSortOrder(fileSortOrder_);
+    }
+    return result;
   }
 
   resetSplit();
