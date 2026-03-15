@@ -516,7 +516,7 @@ TEST_F(ParquetSortOrderTest, TableScan_AttachesSortMetadata_GloballySorted) {
     if (batch->size() > 0) {
       ASSERT_TRUE(batch->sortOrder().has_value())
           << "Sort metadata missing on output batch";
-      EXPECT_EQ(batch->sortOrder()->scope, SortOrderMetadata::Scope::kGlobal);
+      EXPECT_EQ(batch->sortOrder()->scope, SortOrderMetadata::Scope::kLocal);
       ASSERT_EQ(batch->sortOrder()->sortKeys.size(), 1);
       EXPECT_EQ(batch->sortOrder()->sortKeys[0].columnIndex, 0);
       EXPECT_TRUE(batch->sortOrder()->sortKeys[0].ascending);
@@ -545,7 +545,7 @@ TEST_F(ParquetSortOrderTest, TableScan_AttachesSortMetadata_IndividuallySorted) 
     auto* batch = cursor->current().get();
     if (batch->size() > 0) {
       ASSERT_TRUE(batch->sortOrder().has_value());
-      EXPECT_EQ(batch->sortOrder()->scope, SortOrderMetadata::Scope::kGlobal);
+      EXPECT_EQ(batch->sortOrder()->scope, SortOrderMetadata::Scope::kLocal);
       found = true;
     }
   }
@@ -620,7 +620,7 @@ TEST_F(ParquetSortOrderTest, FilterPreservesSortOrder) {
     if (batch->size() > 0) {
       ASSERT_TRUE(batch->sortOrder().has_value())
           << "Filter should preserve sort order metadata";
-      EXPECT_EQ(batch->sortOrder()->scope, SortOrderMetadata::Scope::kGlobal);
+      EXPECT_EQ(batch->sortOrder()->scope, SortOrderMetadata::Scope::kLocal);
       ASSERT_EQ(batch->sortOrder()->sortKeys.size(), 1);
       EXPECT_TRUE(batch->sortOrder()->sortKeys[0].ascending);
       found = true;
@@ -652,7 +652,7 @@ TEST_F(ParquetSortOrderTest, FilterProjectPreservesSortOrder) {
     if (batch->size() > 0) {
       ASSERT_TRUE(batch->sortOrder().has_value())
           << "Projection retaining sort key should preserve sort order";
-      EXPECT_EQ(batch->sortOrder()->scope, SortOrderMetadata::Scope::kGlobal);
+      EXPECT_EQ(batch->sortOrder()->scope, SortOrderMetadata::Scope::kLocal);
       // sort_key is output column 0 in the projection
       ASSERT_EQ(batch->sortOrder()->sortKeys.size(), 1);
       EXPECT_EQ(batch->sortOrder()->sortKeys[0].columnIndex, 0);
@@ -686,7 +686,7 @@ TEST_F(ParquetSortOrderTest, ProjectPreservesSortOrder_KeyRetained) {
     if (batch->size() > 0) {
       ASSERT_TRUE(batch->sortOrder().has_value())
           << "Projection keeping sort key should preserve metadata";
-      EXPECT_EQ(batch->sortOrder()->scope, SortOrderMetadata::Scope::kGlobal);
+      EXPECT_EQ(batch->sortOrder()->scope, SortOrderMetadata::Scope::kLocal);
       found = true;
     }
   }

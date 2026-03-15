@@ -30,6 +30,8 @@
 
 #pragma once
 
+#include <deque>
+#include "bolt/common/base/SortOrderMetadata.h"
 #include "bolt/exec/Operator.h"
 #include "bolt/exec/RowContainer.h"
 namespace bytedance::bolt::exec {
@@ -82,5 +84,13 @@ class TopN : public Operator {
 
   std::vector<DecodedVector> decodedVectors_;
   vector_size_t outputBatchSize_;
+
+  // Limit mode: when input is globally sorted matching TopN's sort keys,
+  // just take the first count_ rows without maintaining a heap.
+  std::vector<SortColumnInfo> requiredSortKeys_;
+  bool checkedLimitMode_ = false;
+  bool limitMode_ = false;
+  int64_t limitRowsRemaining_ = 0;
+  std::deque<RowVectorPtr> limitBatches_;
 };
 } // namespace bytedance::bolt::exec

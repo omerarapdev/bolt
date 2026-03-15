@@ -69,9 +69,46 @@ TopN::TopN(
       }
     }
   }
+
+  // Build required sort keys for limit mode detection.
+  for (size_t i = 0; i < topNNode->sortingKeys().size(); ++i) {
+    requiredSortKeys_.push_back(SortColumnInfo{
+        static_cast<uint32_t>(sortingKeyColumns_[i]),
+        topNNode->sortingOrders()[i].isAscending(),
+        topNNode->sortingOrders()[i].isNullsFirst()});
+  }
+  limitRowsRemaining_ = count_;
 }
 
 void TopN::addInput(RowVectorPtr input) {
+  // Check limit mode on first input.
+  if (!checkedLimitMode_) {
+    checkedLimitMode_ = true;
+    if (input->sortOrder().has_value()) {
+      const auto& sortOrder = *input->sortOrder();
+      if (sortOrder.scope == SortOrderMetadata::Scope::kGlobal &&
+          sortOrder.satisfies(requiredSortKeys_)) {
+        limitMode_ = true;
+      }
+    }
+  }
+
+  if (limitMode_) {
+    if (limitRowsRemaining_ <= 0) {
+      return; // Already have enough rows.
+    }
+    if (input->size() <= limitRowsRemaining_) {
+      limitBatches_.push_back(std::move(input));
+      limitRowsRemaining_ -= limitBatches_.back()->size();
+    } else {
+      // Take only the first limitRowsRemaining_ rows via slice.
+      limitBatches_.push_back(
+          std::dynamic_pointer_cast<RowVector>(input->slice(0, limitRowsRemaining_)));
+      limitRowsRemaining_ = 0;
+    }
+    return;
+  }
+
   for (const auto col : sortingKeyColumns_) {
     decodedVectors_[col].decode(*input->childAt(col));
   }
@@ -125,6 +162,19 @@ RowVectorPtr TopN::getOutput() {
     return nullptr;
   }
 
+  if (limitMode_) {
+    if (limitBatches_.empty()) {
+      finished_ = true;
+      return nullptr;
+    }
+    auto output = std::move(limitBatches_.front());
+    limitBatches_.pop_front();
+    if (limitBatches_.empty()) {
+      finished_ = true;
+    }
+    return output;
+  }
+
   const auto numRowsToReturn = std::min<vector_size_t>(
       outputBatchSize_, rows_.size() - numRowsReturned_);
   BOLT_CHECK_GT(numRowsToReturn, 0);
@@ -146,6 +196,12 @@ RowVectorPtr TopN::getOutput() {
 
 void TopN::noMoreInput() {
   Operator::noMoreInput();
+  if (limitMode_) {
+    if (limitBatches_.empty()) {
+      finished_ = true;
+    }
+    return;
+  }
   if (topRows_.empty()) {
     finished_ = true;
     return;

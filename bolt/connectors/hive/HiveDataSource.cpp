@@ -592,8 +592,11 @@ void HiveDataSource::addSplit(
   if (auto* sr = dynamic_cast<SplitReader*>(splitReader_.get())) {
     auto sortKeys = sr->fileSortOrder();
     if (!sortKeys.empty()) {
+      // Use kLocal scope because parquet sorting_columns metadata only
+      // guarantees per-row-group sorting. Global ordering across row
+      // groups cannot be verified from metadata alone.
       fileSortOrder_ = SortOrderMetadata{
-          std::move(sortKeys), SortOrderMetadata::Scope::kGlobal};
+          std::move(sortKeys), SortOrderMetadata::Scope::kLocal};
     }
   }
 }
