@@ -30,6 +30,8 @@
 
 #pragma once
 
+#include <deque>
+#include "bolt/common/base/SortOrderMetadata.h"
 #include "bolt/exec/ContainerRowSerde.h"
 #include "bolt/exec/HybridSorter.h"
 #include "bolt/exec/Operator.h"
@@ -73,8 +75,8 @@ class OrderBy : public Operator {
   }
 
   bool canReclaim() const override {
-    // sortBuffer_ may be released
-    return Operator::canReclaim() && sortBuffer_;
+    // sortBuffer_ may be released; pass-through mode has nothing to reclaim.
+    return Operator::canReclaim() && sortBuffer_ && !passThrough_;
   }
 
   void reclaim(uint64_t targetBytes, memory::MemoryReclaimer::Stats& stats)
@@ -89,8 +91,19 @@ class OrderBy : public Operator {
   void recordSpillReadStats();
   void recordSortStats();
 
+  // Checks if the first input batch's sort metadata matches the required
+  // sort order. If so, enables pass-through mode (no sorting needed).
+  void checkSortElimination(const RowVectorPtr& input);
+
   std::unique_ptr<SortBuffer> sortBuffer_;
   bool finished_ = false;
   uint32_t maxOutputRows_;
+
+  // Sort elimination: if input is already globally sorted by the required
+  // keys, we bypass the SortBuffer entirely and pass data through.
+  std::vector<SortColumnInfo> requiredSortKeys_;
+  bool checkedSortElimination_ = false;
+  bool passThrough_ = false;
+  std::deque<RowVectorPtr> passThroughBatches_;
 };
 } // namespace bytedance::bolt::exec

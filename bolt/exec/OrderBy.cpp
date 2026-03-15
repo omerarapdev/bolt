@@ -95,11 +95,46 @@ OrderBy::OrderBy(
       OperatorMetricKey::kTotalRowCount, folly::to<std::string>(0));
   this->setRuntimeMetric(
       OperatorMetricKey::kHasBeenProcessedRowCount, folly::to<std::string>(0));
+  // Build the required sort keys for sort elimination checks.
+  for (int i = 0; i < orderByNode->sortingKeys().size(); ++i) {
+    const auto channel =
+        exprToChannel(orderByNode->sortingKeys()[i].get(), outputType_);
+    requiredSortKeys_.push_back(SortColumnInfo{
+        static_cast<uint32_t>(channel),
+        orderByNode->sortingOrders()[i].isAscending(),
+        orderByNode->sortingOrders()[i].isNullsFirst()});
+  }
+
   LOG(INFO) << name() << " construct, output type: " << outputType_->toString();
 }
 
 void OrderBy::addInput(RowVectorPtr input) {
+  if (!checkedSortElimination_) {
+    checkSortElimination(input);
+  }
+  if (passThrough_) {
+    passThroughBatches_.push_back(std::move(input));
+    return;
+  }
   sortBuffer_->addInput(input);
+}
+
+void OrderBy::checkSortElimination(const RowVectorPtr& input) {
+  checkedSortElimination_ = true;
+  if (!input->sortOrder().has_value()) {
+    return;
+  }
+  const auto& sortOrder = *input->sortOrder();
+  if (sortOrder.scope != SortOrderMetadata::Scope::kGlobal) {
+    return;
+  }
+  if (!sortOrder.satisfies(requiredSortKeys_)) {
+    return;
+  }
+  // Input is already globally sorted by the required keys — skip sorting.
+  passThrough_ = true;
+  // Release the sort buffer since we won't need it.
+  sortBuffer_.reset();
 }
 
 void OrderBy::reclaim(
@@ -118,6 +153,9 @@ void OrderBy::reclaim(
 
 void OrderBy::noMoreInput() {
   Operator::noMoreInput();
+  if (passThrough_) {
+    return;
+  }
   sortBuffer_->noMoreInput();
   maxOutputRows_ = outputBatchRows(sortBuffer_->estimateOutputRowSize());
   recordSpillStats();
@@ -126,6 +164,19 @@ void OrderBy::noMoreInput() {
 RowVectorPtr OrderBy::getOutput() {
   if (finished_ || !noMoreInput_) {
     return nullptr;
+  }
+
+  if (passThrough_) {
+    if (passThroughBatches_.empty()) {
+      finished_ = true;
+      return nullptr;
+    }
+    auto output = std::move(passThroughBatches_.front());
+    passThroughBatches_.pop_front();
+    if (passThroughBatches_.empty()) {
+      finished_ = true;
+    }
+    return output;
   }
 
   // When the OrderBy operator has no more output, the sortbuffer memory is
