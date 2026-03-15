@@ -256,7 +256,7 @@ TEST_F(JitEngineTest, concurreny) {
     }
   };
 
-  std::vector<std::jthread> threads;
+  std::vector<std::thread> threads;
   for (auto i = 0; i < 256; ++i) {
     threads.emplace_back(codegenWorker);
   }

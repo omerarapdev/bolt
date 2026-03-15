@@ -258,18 +258,18 @@ void SelectiveStringDictionaryColumnReader::read(
       }
     } else {
       if (isDense) {
-        processFilter<true>(scanSpec_->filter(), rows, ExtractToReader(this));
+        processFilter<true>(scanSpec_->valueFilter(), rows, ExtractToReader(this));
       } else {
-        processFilter<false>(scanSpec_->filter(), rows, ExtractToReader(this));
+        processFilter<false>(scanSpec_->valueFilter(), rows, ExtractToReader(this));
       }
     }
   } else {
     if (isDense) {
       processFilter<true>(
-          scanSpec_->filter(), rows, dwio::common::DropValues());
+          scanSpec_->valueFilter(), rows, dwio::common::DropValues());
     } else {
       processFilter<false>(
-          scanSpec_->filter(), rows, dwio::common::DropValues());
+          scanSpec_->valueFilter(), rows, dwio::common::DropValues());
     }
   }
 

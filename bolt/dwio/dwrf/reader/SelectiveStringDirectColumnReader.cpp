@@ -565,19 +565,19 @@ void SelectiveStringDirectColumnReader::read(
     } else {
       if (isDense) {
         processFilter<true>(
-            scanSpec_->filter(), rows, dwio::common::ExtractToReader(this));
+            scanSpec_->valueFilter(), rows, dwio::common::ExtractToReader(this));
       } else {
         processFilter<false>(
-            scanSpec_->filter(), rows, dwio::common::ExtractToReader(this));
+            scanSpec_->valueFilter(), rows, dwio::common::ExtractToReader(this));
       }
     }
   } else {
     if (isDense) {
       processFilter<true>(
-          scanSpec_->filter(), rows, dwio::common::DropValues());
+          scanSpec_->valueFilter(), rows, dwio::common::DropValues());
     } else {
       processFilter<false>(
-          scanSpec_->filter(), rows, dwio::common::DropValues());
+          scanSpec_->valueFilter(), rows, dwio::common::DropValues());
     }
   }
 

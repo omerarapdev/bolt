@@ -169,7 +169,7 @@ void SelectiveByteRleColumnReader::readCommon(
   prepareRead<int8_t>(offset, rows, incomingNulls);
   const bool isDense = rows.back() == rows.size() - 1;
   bolt::common::Filter* filter =
-      scanSpec_->filter() ? scanSpec_->filter() : &dwio::common::alwaysTrue();
+      scanSpec_->valueFilter() ? scanSpec_->valueFilter() : &dwio::common::alwaysTrue();
   if (scanSpec_->keepValues()) {
     if (scanSpec_->valueHook()) {
       if (isDense) {

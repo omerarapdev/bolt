@@ -239,6 +239,9 @@ HiveDataSource::HiveDataSource(
       expressionEvaluator_,
       runtimeStats_.get(),
       rowIndexColumns);
+  if (deferFilterApplication_) {
+    scanSpec_->setDisableFilters(true);
+  }
   if (remainingFilter) {
     bool enableMapSubscriptFilter =
         queryConfig.mapSubscriptFilterPushdownEnabled();

@@ -108,7 +108,7 @@ void SelectiveColumnReader::prepareRead(
   numValues_ = 0;
   valueSize_ = sizeof(T);
   inputRows_ = rows;
-  if (scanSpec_->filter() || hasMutation()) {
+  if (scanSpec_->valueFilter() || hasMutation()) {
     outputRows_.reserve(rows.size());
   }
   ensureValuesCapacity<T>(rows.size());

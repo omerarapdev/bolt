@@ -59,6 +59,7 @@ ScanSpec& ScanSpec::operator=(const ScanSpec& other) {
     rowIndexColumnName_ = other.rowIndexColumnName_;
     expressionEvaluator_ = other.expressionEvaluator_;
     statis_ = other.statis_;
+    disableFilters_ = other.disableFilters_;
   }
   return *this;
 }
@@ -72,6 +73,7 @@ ScanSpec* ScanSpec::getOrCreateChild(const std::string& name) {
   auto* child = this->children_.back().get();
   child->setExpressionEvaluator(this->expressionEvaluator_);
   child->setRuntimeStatistics(this->statis_);
+  child->disableFilters_ = this->disableFilters_;
   this->childByFieldName_[child->fieldName()] = child;
   return child;
 }

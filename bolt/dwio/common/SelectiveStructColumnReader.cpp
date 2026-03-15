@@ -159,8 +159,8 @@ void SelectiveStructColumnReaderBase::read(
   const uint64_t* structNulls =
       nullsInReadRange_ ? nullsInReadRange_->as<uint64_t>() : nullptr;
   // a struct reader may have a null/non-null filter
-  if (scanSpec_->filter()) {
-    auto kind = scanSpec_->filter()->kind();
+  if (scanSpec_->valueFilter()) {
+    auto kind = scanSpec_->valueFilter()->kind();
     BOLT_CHECK(
         kind == bolt::common::FilterKind::kIsNull ||
         kind == bolt::common::FilterKind::kIsNotNull);

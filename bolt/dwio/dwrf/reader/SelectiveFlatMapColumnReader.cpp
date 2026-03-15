@@ -289,8 +289,8 @@ class SelectiveFlatMapReader : public SelectiveStructColumnReaderBase {
     auto activeRows = rows;
     auto* mapNulls =
         nullsInReadRange_ ? nullsInReadRange_->as<uint64_t>() : nullptr;
-    if (scanSpec_->filter()) {
-      auto kind = scanSpec_->filter()->kind();
+    if (scanSpec_->valueFilter()) {
+      auto kind = scanSpec_->valueFilter()->kind();
       BOLT_CHECK(
           kind == common::FilterKind::kIsNull ||
           kind == common::FilterKind::kIsNotNull);

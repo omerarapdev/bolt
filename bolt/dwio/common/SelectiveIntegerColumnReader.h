@@ -238,7 +238,7 @@ template <typename Reader>
 void SelectiveIntegerColumnReader::readCommon(const RowSet& rows) {
   bool isDense = rows.back() == rows.size() - 1;
   bolt::common::Filter* filter =
-      scanSpec_->filter() ? scanSpec_->filter() : &alwaysTrue();
+      scanSpec_->valueFilter() ? scanSpec_->valueFilter() : &alwaysTrue();
   if (scanSpec_->keepValues()) {
     if (scanSpec_->valueHook()) {
       if (isDense) {

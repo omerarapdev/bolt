@@ -413,7 +413,7 @@ class SelectiveColumnReader {
   // in DecoderUtil.h is used at read time and is expected to produce
   // the same result.
   virtual bool useBulkPath() const {
-    auto filter = scanSpec_->filter();
+    auto filter = scanSpec_->valueFilter();
     return hasBulkPath() && (process::hasAvx2() || process::hasNeon()) &&
         (!filter ||
          (filter->isDeterministic() &&

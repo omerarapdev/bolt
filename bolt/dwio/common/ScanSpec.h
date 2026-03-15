@@ -73,6 +73,17 @@ class ScanSpec {
     return filter_.get();
   }
 
+  // Returns the filter for per-value application during column reading.
+  // Returns nullptr when disableFilters_ is set, causing readers to take
+  // the AlwaysTrue path. Unlike filter(), this does not affect stats-based
+  // stride skipping which still uses filter() directly.
+  common::Filter* valueFilter() const {
+    if (disableFilters_) {
+      return nullptr;
+    }
+    return filter_.get();
+  }
+
   // Sets 'filter_'. May be used at initialization or when adding a
   // pushed down filter, e.g. top k cutoff.
   void setFilter(std::unique_ptr<Filter> filter) {
@@ -276,6 +287,18 @@ class ScanSpec {
   //
   // This may change as a result of runtime adaptation.
   bool hasFilter() const;
+
+  void setDisableFilters(bool disable) {
+    disableFilters_ = disable;
+    for (auto& child : children_) {
+      child->setDisableFilters(disable);
+    }
+    resetCachedValues(false);
+  }
+
+  bool filtersDisabled() const {
+    return disableFilters_;
+  }
 
   /// Assume this field is read as null constant vector (usually due to missing
   /// field), check if any filter in the struct subtree would make the whole
@@ -485,6 +508,10 @@ class ScanSpec {
 
   // Whether this spec represents a column for the row index in the file
   bool isRowIndex_ = false;
+
+  // When true, filter() returns nullptr and hasFilter() returns false.
+  // Used by defer_filter_application to prevent column-level filter application.
+  bool disableFilters_ = false;
 
   // Column name of the row index column in the file. During reading, if this
   // is set, the row index column will be read from the file if it exists.

@@ -180,10 +180,10 @@ void SelectiveRepeatedColumnReader::makeOffsetsAndSizes(
 }
 
 RowSet SelectiveRepeatedColumnReader::applyFilter(const RowSet& rows) {
-  if (!scanSpec_->filter()) {
+  if (!scanSpec_->valueFilter()) {
     return rows;
   }
-  switch (scanSpec_->filter()->kind()) {
+  switch (scanSpec_->valueFilter()->kind()) {
     case bolt::common::FilterKind::kIsNull:
       filterNulls<int32_t>(rows, true, false);
       break;
@@ -194,7 +194,7 @@ RowSet SelectiveRepeatedColumnReader::applyFilter(const RowSet& rows) {
       BOLT_UNSUPPORTED(
           "Unsupported filter for column {}, only IS NULL and IS NOT NULL are supported: {}",
           scanSpec_->fieldName(),
-          scanSpec_->filter()->toString());
+          scanSpec_->valueFilter()->toString());
   }
   return outputRows_;
 }

@@ -415,7 +415,7 @@ void SelectiveColumnReader::addStringValue(folly::StringPiece value) {
 }
 
 bool SelectiveColumnReader::readsNullsOnly() const {
-  auto filter = scanSpec_->filter();
+  auto filter = scanSpec_->valueFilter();
   if (filter) {
     auto kind = filter->kind();
     return kind == bolt::common::FilterKind::kIsNull ||

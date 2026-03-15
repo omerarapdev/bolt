@@ -94,9 +94,9 @@ void SelectiveTimestampColumnReader::read(
   }
   const bool isDense = rows.back() == rows.size() - 1;
   if (isDense) {
-    readHelper<true>(scanSpec_->filter(), rows);
+    readHelper<true>(scanSpec_->valueFilter(), rows);
   } else {
-    readHelper<false>(scanSpec_->filter(), rows);
+    readHelper<false>(scanSpec_->valueFilter(), rows);
   }
   readOffset_ += rows.back() + 1;
 }

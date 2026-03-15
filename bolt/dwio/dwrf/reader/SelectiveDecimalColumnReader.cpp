@@ -118,7 +118,7 @@ template <typename DataT>
 void SelectiveDecimalColumnReader<DataT>::processFilter(
     const RowSet rows,
     const uint64_t* rawNulls) {
-  auto filter = scanSpec_->filter();
+  auto filter = scanSpec_->valueFilter();
   BOLT_CHECK_NOT_NULL(filter);
   auto rawDecimal = values_->asMutable<DataT>();
 
@@ -161,7 +161,7 @@ void SelectiveDecimalColumnReader<DataT>::process(
     // const common::Filter* filter,
     const RowSet& rows,
     const uint64_t* rawNulls) {
-  auto filter = scanSpec_->filter();
+  auto filter = scanSpec_->valueFilter();
   if (!filter) {
     // No filter and "hasDeletion" is false so input rows will be
     // reused.
@@ -244,7 +244,7 @@ void SelectiveDecimalColumnReader<DataT>::read(
     const uint64_t* incomingNulls) {
   BOLT_CHECK(!scanSpec_->valueHook());
   prepareRead<int64_t>(offset, rows, incomingNulls);
-  if (!scanSpec_->keepValues() && scanSpec_->filter() &&
+  if (!scanSpec_->keepValues() && scanSpec_->valueFilter() &&
       (!resultNulls_ || !resultNulls_->unique() ||
        resultNulls_->capacity() * 8 < rows.size())) {
     // Make sure a dedicated resultNulls_ is allocated with enough capacity as

@@ -187,17 +187,17 @@ void SelectiveFloatingPointColumnReader<TData, TRequested>::readCommon(
     } else {
       if (isDense) {
         processFilter<Reader, true>(
-            scanSpec_->filter(), rows, ExtractToReader(this));
+            scanSpec_->valueFilter(), rows, ExtractToReader(this));
       } else {
         processFilter<Reader, false>(
-            scanSpec_->filter(), rows, ExtractToReader(this));
+            scanSpec_->valueFilter(), rows, ExtractToReader(this));
       }
     }
   } else {
     if (isDense) {
-      processFilter<Reader, true>(scanSpec_->filter(), rows, DropValues());
+      processFilter<Reader, true>(scanSpec_->valueFilter(), rows, DropValues());
     } else {
-      processFilter<Reader, false>(scanSpec_->filter(), rows, DropValues());
+      processFilter<Reader, false>(scanSpec_->valueFilter(), rows, DropValues());
     }
   }
 }
