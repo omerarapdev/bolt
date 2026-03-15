@@ -14,6 +14,7 @@
 #include "bolt/dwio/parquet/arrow/Types.h"
 #include "bolt/dwio/parquet/arrow/Writer.h"
 #include "bolt/dwio/parquet/reader/Metadata.h"
+#include "bolt/dwio/parquet/reader/SortOrderInfo.h"
 #include "bolt/dwio/parquet/reader/ParquetReader.h"
 #include "bolt/dwio/parquet/writer/Writer.h"
 #include "bolt/exec/tests/utils/AssertQueryBuilder.h"
@@ -433,12 +434,63 @@ TEST_F(ParquetSortOrderTest, RowGroupMetadataSortingColumns_NoneSorted) {
 // Layer 2: File-Level Sort Order — getFileSortOrder()
 // ===========================================================================
 
-// TODO: Enable once SortOrderInfo utility is implemented.
-// TEST_F(ParquetSortOrderTest, FileSortOrder_GloballySorted) {}
-// TEST_F(ParquetSortOrderTest, FileSortOrder_IndividuallySorted) {}
-// TEST_F(ParquetSortOrderTest, FileSortOrder_OneSorted) {}
-// TEST_F(ParquetSortOrderTest, FileSortOrder_NoneSorted) {}
-// TEST_F(ParquetSortOrderTest, FileSortOrder_MultipleColumns) {}
+TEST_F(ParquetSortOrderTest, FileSortOrder_GloballySorted) {
+  auto pool = memory::memoryManager()->addLeafPool();
+  dwio::common::ReaderOptions readerOpts{pool.get()};
+  auto reader = std::make_unique<ParquetReader>(
+      std::make_unique<dwio::common::BufferedInput>(
+          std::make_shared<LocalReadFile>(globalSortedFile_->getPath()),
+          readerOpts.getMemoryPool()),
+      readerOpts);
+  auto fileMetaData = reader->fileMetaData();
+  auto sortOrder = getFileSortOrder(fileMetaData);
+  ASSERT_EQ(sortOrder.size(), 1);
+  EXPECT_EQ(sortOrder[0].columnIndex, 0);
+  EXPECT_TRUE(sortOrder[0].ascending);
+  EXPECT_FALSE(sortOrder[0].nullsFirst);
+}
+
+TEST_F(ParquetSortOrderTest, FileSortOrder_IndividuallySorted) {
+  // All row groups have same sorting_columns → returns sort order.
+  auto pool = memory::memoryManager()->addLeafPool();
+  dwio::common::ReaderOptions readerOpts{pool.get()};
+  auto reader = std::make_unique<ParquetReader>(
+      std::make_unique<dwio::common::BufferedInput>(
+          std::make_shared<LocalReadFile>(perRgSortedFile_->getPath()),
+          readerOpts.getMemoryPool()),
+      readerOpts);
+  auto fileMetaData = reader->fileMetaData();
+  auto sortOrder = getFileSortOrder(fileMetaData);
+  ASSERT_EQ(sortOrder.size(), 1);
+  EXPECT_EQ(sortOrder[0].columnIndex, 0);
+  EXPECT_TRUE(sortOrder[0].ascending);
+}
+
+TEST_F(ParquetSortOrderTest, FileSortOrder_OneSorted) {
+  auto pool = memory::memoryManager()->addLeafPool();
+  dwio::common::ReaderOptions readerOpts{pool.get()};
+  auto reader = std::make_unique<ParquetReader>(
+      std::make_unique<dwio::common::BufferedInput>(
+          std::make_shared<LocalReadFile>(oneSortedFile_->getPath()),
+          readerOpts.getMemoryPool()),
+      readerOpts);
+  auto fileMetaData = reader->fileMetaData();
+  auto sortOrder = getFileSortOrder(fileMetaData);
+  EXPECT_TRUE(sortOrder.empty());
+}
+
+TEST_F(ParquetSortOrderTest, FileSortOrder_NoneSorted) {
+  auto pool = memory::memoryManager()->addLeafPool();
+  dwio::common::ReaderOptions readerOpts{pool.get()};
+  auto reader = std::make_unique<ParquetReader>(
+      std::make_unique<dwio::common::BufferedInput>(
+          std::make_shared<LocalReadFile>(unsortedFile_->getPath()),
+          readerOpts.getMemoryPool()),
+      readerOpts);
+  auto fileMetaData = reader->fileMetaData();
+  auto sortOrder = getFileSortOrder(fileMetaData);
+  EXPECT_TRUE(sortOrder.empty());
+}
 
 // ===========================================================================
 // Layer 3: TableScan Attaches Sort Metadata to RowVector
