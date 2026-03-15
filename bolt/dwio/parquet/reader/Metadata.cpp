@@ -105,6 +105,22 @@ ColumnChunkMetaDataPtr RowGroupMetaDataPtr::columnChunk(int i) const {
       reinterpret_cast<const void*>(&thriftRowGroupPtr(ptr_)->columns[i]));
 }
 
+std::vector<SortColumnInfo> RowGroupMetaDataPtr::sortingColumns() const {
+  auto* rg = thriftRowGroupPtr(ptr_);
+  if (!rg->__isset.sorting_columns) {
+    return {};
+  }
+  std::vector<SortColumnInfo> result;
+  result.reserve(rg->sorting_columns.size());
+  for (const auto& sc : rg->sorting_columns) {
+    result.push_back(SortColumnInfo{
+        static_cast<uint32_t>(sc.column_idx),
+        !sc.descending, // thrift uses 'descending', we use 'ascending'
+        sc.nulls_first});
+  }
+  return result;
+}
+
 FOLLY_ALWAYS_INLINE const thrift::FileMetaData* thriftFileMetaDataPtr(
     const void* metadata) {
   return reinterpret_cast<const thrift::FileMetaData*>(metadata);

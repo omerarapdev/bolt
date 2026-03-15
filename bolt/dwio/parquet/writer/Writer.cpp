@@ -202,6 +202,9 @@ std::shared_ptr<WriterProperties::Builder> getArrowParquetWriterOptionsBuilder(
       : properties->disable_store_decimal_as_integer();
   properties = properties->version(options.parquetVersion);
   properties = properties->data_page_version(options.dataPageVersion);
+  if (!options.sortingColumns.empty()) {
+    properties = properties->set_sorting_columns(options.sortingColumns);
+  }
   return builder;
 }
 

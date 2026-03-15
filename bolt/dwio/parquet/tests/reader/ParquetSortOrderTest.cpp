@@ -19,27 +19,28 @@
 #include "bolt/exec/tests/utils/AssertQueryBuilder.h"
 #include "bolt/exec/tests/utils/HiveConnectorTestBase.h"
 #include "bolt/exec/tests/utils/PlanBuilder.h"
+#include "bolt/functions/prestosql/window/WindowFunctionsRegistration.h"
 #include "bolt/vector/ComplexVector.h"
 
 using namespace bytedance::bolt;
 using namespace bytedance::bolt::exec;
 using namespace bytedance::bolt::exec::test;
 using namespace bytedance::bolt::parquet;
+using ArrowSortingColumn = bytedance::bolt::parquet::arrow::SortingColumn;
 
-// TODO: Uncomment when Layer 1 tests are enabled.
-// namespace {
-// /// Helper: create a SortingColumn for the arrow parquet API.
-// arrow::SortingColumn makeSortingColumn(
-//     int32_t columnIdx,
-//     bool descending = false,
-//     bool nullsFirst = false) {
-//   arrow::SortingColumn sc;
-//   sc.column_idx = columnIdx;
-//   sc.descending = descending;
-//   sc.nulls_first = nullsFirst;
-//   return sc;
-// }
-// } // namespace
+namespace {
+/// Helper: create a SortingColumn for the arrow parquet API.
+ArrowSortingColumn makeSortingColumn(
+    int32_t columnIdx,
+    bool descending = false,
+    bool nullsFirst = false) {
+  ArrowSortingColumn sc;
+  sc.column_idx = columnIdx;
+  sc.descending = descending;
+  sc.nulls_first = nullsFirst;
+  return sc;
+}
+} // namespace
 
 /// Comprehensive TDD tests for leveraging parquet sorting_columns metadata
 /// to optimize query execution (sort elimination, merge optimization,
@@ -59,6 +60,7 @@ class ParquetSortOrderTest : public HiveConnectorTestBase {
 
   void SetUp() override {
     registerParquetReaderFactory();
+    window::prestosql::registerAllWindowFunctions();
 
     auto hiveConnector =
         connector::getConnectorFactory(connector::kHiveConnectorName)
@@ -71,6 +73,15 @@ class ParquetSortOrderTest : public HiveConnectorTestBase {
     createTestFiles();
   }
 
+  void TearDown() override {
+    // Release all RowVectors before base class destroys memory pools.
+    globalSortedData_.clear();
+    perRgSortedData_.clear();
+    oneSortedData_.clear();
+    unsortedData_.clear();
+    HiveConnectorTestBase::TearDown();
+  }
+
   /// Schema used by all test files: (sort_key BIGINT, value INTEGER).
   static RowTypePtr testSchema() {
     return ROW({"sort_key", "value"}, {BIGINT(), INTEGER()});
@@ -78,18 +89,21 @@ class ParquetSortOrderTest : public HiveConnectorTestBase {
 
   /// Write a parquet file using bolt's Writer API.
   /// Each RowVectorPtr in 'rowGroups' becomes a separate row group.
+  /// Optionally annotates row groups with sorting_columns metadata.
   void writeParquetFile(
       const std::string& path,
-      const std::vector<RowVectorPtr>& rowGroups) {
+      const std::vector<RowVectorPtr>& rowGroups,
+      const std::vector<ArrowSortingColumn>& sortingColumns = {}) {
     ASSERT_GT(rowGroups.size(), 0);
     auto writeFile = std::make_unique<LocalWriteFile>(path, true, false);
     auto sink = std::make_unique<dwio::common::WriteFileSink>(
         std::move(writeFile), path);
-    auto childPool =
-        rootPool_->addAggregateChild("ParquetSortOrderTest.Writer");
 
     WriterOptions options;
+    auto childPool =
+        rootPool_->addAggregateChild("ParquetSortOrderTest.Writer");
     options.memoryPool = childPool.get();
+    options.sortingColumns = sortingColumns;
     // Use a flush policy with very small row group to force boundaries.
     options.flushPolicyFactory = [&]() {
       return std::make_unique<DefaultFlushPolicy>(
@@ -104,12 +118,8 @@ class ParquetSortOrderTest : public HiveConnectorTestBase {
       writer->flush();
     }
     writer->close();
+    writer.reset(); // Release writer memory before childPool goes out of scope.
   }
-
-  // TODO: Once sorting_columns support is added to WriterOptions, switch to
-  // using bolt's Writer with sorting metadata. For now, test files are written
-  // using the bolt writer (without sorting metadata) and the metadata tests
-  // use the low-level arrow API separately.
 
   /// Create all 4 test scenario files.
   void createTestFiles() {
@@ -132,7 +142,11 @@ class ParquetSortOrderTest : public HiveConnectorTestBase {
              makeFlatVector<int32_t>(values)}));
       }
       globalSortedFile_ = TempFilePath::create();
-      writeParquetFile(globalSortedFile_->getPath(), rowGroups);
+      // sort_key (column 0) ascending, nulls last.
+      writeParquetFile(
+          globalSortedFile_->getPath(),
+          rowGroups,
+          {makeSortingColumn(0, /*descending=*/false, /*nullsFirst=*/false)});
       globalSortedData_ = rowGroups;
     }
 
@@ -161,7 +175,10 @@ class ParquetSortOrderTest : public HiveConnectorTestBase {
              makeFlatVector<int32_t>(values)}));
       }
       perRgSortedFile_ = TempFilePath::create();
-      writeParquetFile(perRgSortedFile_->getPath(), rowGroups);
+      writeParquetFile(
+          perRgSortedFile_->getPath(),
+          rowGroups,
+          {makeSortingColumn(0, /*descending=*/false, /*nullsFirst=*/false)});
       perRgSortedData_ = rowGroups;
     }
 
@@ -344,19 +361,16 @@ TEST_F(ParquetSortOrderTest, RowGroupMetadataSortingColumns_GloballySorted) {
       readerOpts);
 
   auto fileMetaData = reader->fileMetaData();
-  ASSERT_NE(fileMetaData, nullptr);
-  ASSERT_EQ(fileMetaData->numRowGroups(), kNumRowGroups);
+  ASSERT_EQ(fileMetaData.numRowGroups(), kNumRowGroups);
 
-  // TODO: Enable once RowGroupMetaDataPtr::sortingColumns() is implemented.
-  // For now, this tests the desired API shape.
-  // for (int i = 0; i < kNumRowGroups; ++i) {
-  //   auto rgMeta = fileMetaData->rowGroup(i);
-  //   auto sortingCols = rgMeta.sortingColumns();
-  //   ASSERT_EQ(sortingCols.size(), 1);
-  //   EXPECT_EQ(sortingCols[0].columnIndex, 0);
-  //   EXPECT_TRUE(sortingCols[0].ascending);
-  //   EXPECT_FALSE(sortingCols[0].nullsFirst);
-  // }
+  for (int i = 0; i < kNumRowGroups; ++i) {
+    auto rgMeta = fileMetaData.rowGroup(i);
+    auto sortingCols = rgMeta.sortingColumns();
+    ASSERT_EQ(sortingCols.size(), 1) << "RG " << i;
+    EXPECT_EQ(sortingCols[0].columnIndex, 0);
+    EXPECT_TRUE(sortingCols[0].ascending);
+    EXPECT_FALSE(sortingCols[0].nullsFirst);
+  }
 }
 
 TEST_F(ParquetSortOrderTest, RowGroupMetadataSortingColumns_IndividuallySorted) {
@@ -369,11 +383,16 @@ TEST_F(ParquetSortOrderTest, RowGroupMetadataSortingColumns_IndividuallySorted) 
       readerOpts);
 
   auto fileMetaData = reader->fileMetaData();
-  ASSERT_NE(fileMetaData, nullptr);
-  ASSERT_EQ(fileMetaData->numRowGroups(), kNumRowGroups);
+  ASSERT_EQ(fileMetaData.numRowGroups(), kNumRowGroups);
 
-  // TODO: Enable once RowGroupMetaDataPtr::sortingColumns() is implemented.
   // All row groups should have sorting_columns metadata.
+  for (int i = 0; i < kNumRowGroups; ++i) {
+    auto rgMeta = fileMetaData.rowGroup(i);
+    auto sortingCols = rgMeta.sortingColumns();
+    ASSERT_EQ(sortingCols.size(), 1) << "RG " << i;
+    EXPECT_EQ(sortingCols[0].columnIndex, 0);
+    EXPECT_TRUE(sortingCols[0].ascending);
+  }
 }
 
 TEST_F(ParquetSortOrderTest, RowGroupMetadataSortingColumns_OneSorted) {
@@ -386,9 +405,11 @@ TEST_F(ParquetSortOrderTest, RowGroupMetadataSortingColumns_OneSorted) {
       readerOpts);
 
   auto fileMetaData = reader->fileMetaData();
-  ASSERT_NE(fileMetaData, nullptr);
-  // TODO: Enable once implemented.
-  // RG0 should have sorting_columns, RG1 and RG2 should not.
+  // oneSortedFile_ was written without sorting_columns metadata.
+  for (int i = 0; i < fileMetaData.numRowGroups(); ++i) {
+    auto rgMeta = fileMetaData.rowGroup(i);
+    EXPECT_TRUE(rgMeta.sortingColumns().empty()) << "RG " << i;
+  }
 }
 
 TEST_F(ParquetSortOrderTest, RowGroupMetadataSortingColumns_NoneSorted) {
@@ -401,9 +422,11 @@ TEST_F(ParquetSortOrderTest, RowGroupMetadataSortingColumns_NoneSorted) {
       readerOpts);
 
   auto fileMetaData = reader->fileMetaData();
-  ASSERT_NE(fileMetaData, nullptr);
-  // TODO: Enable once implemented.
-  // All row groups should have empty sorting_columns.
+  // unsortedFile_ was written without sorting_columns metadata.
+  for (int i = 0; i < fileMetaData.numRowGroups(); ++i) {
+    auto rgMeta = fileMetaData.rowGroup(i);
+    EXPECT_TRUE(rgMeta.sortingColumns().empty()) << "RG " << i;
+  }
 }
 
 // ===========================================================================
@@ -795,6 +818,7 @@ TEST_F(ParquetSortOrderTest, Window_NoneSorted_SortMode) {
 
 TEST_F(ParquetSortOrderTest, MergeJoin_BothSidesSorted_NoPreSort) {
   // Create a second globally sorted file for the right side of the join.
+  // Use distinct column names to avoid duplicate column error in join.
   auto rightFile = TempFilePath::create();
   std::vector<RowVectorPtr> rightData;
   for (int rg = 0; rg < kNumRowGroups; ++rg) {
@@ -805,11 +829,12 @@ TEST_F(ParquetSortOrderTest, MergeJoin_BothSidesSorted_NoPreSort) {
       values[i] = (rg * kRowsPerRowGroup + i) * 100;
     }
     rightData.push_back(makeRowVector(
-        {"sort_key", "right_value"},
+        {"right_key", "right_value"},
         {makeFlatVector<int64_t>(sortKeys),
          makeFlatVector<int32_t>(values)}));
   }
-  auto rightSchema = ROW({"sort_key", "right_value"}, {BIGINT(), INTEGER()});
+  auto rightSchema =
+      ROW({"right_key", "right_value"}, {BIGINT(), INTEGER()});
   writeParquetFile(rightFile->getPath(), rightData);
 
   // Set up left side.
@@ -826,7 +851,7 @@ TEST_F(ParquetSortOrderTest, MergeJoin_BothSidesSorted_NoPreSort) {
           .capturePlanNodeId(leftScanId)
           .mergeJoin(
               {"sort_key"},
-              {"sort_key"},
+              {"right_key"},
               PlanBuilder(planNodeIdGenerator)
                   .tableScan(rightSchema)
                   .capturePlanNodeId(rightScanId)
@@ -845,7 +870,7 @@ TEST_F(ParquetSortOrderTest, MergeJoin_BothSidesSorted_NoPreSort) {
       .split(rightScanId, rightSplit)
       .assertResults(
           "SELECT l.sort_key, l.value, r.right_value "
-          "FROM left_t l JOIN right_t r ON l.sort_key = r.sort_key "
+          "FROM left_t l JOIN right_t r ON l.sort_key = r.right_key "
           "ORDER BY l.sort_key");
   // TODO: Assert no pre-sort operators in the plan.
 }

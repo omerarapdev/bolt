@@ -32,6 +32,7 @@
 
 #pragma once
 
+#include "bolt/common/base/SortOrderMetadata.h"
 #include "bolt/dwio/common/compression/Compression.h"
 namespace bytedance::bolt::parquet {
 namespace thrift {
@@ -87,6 +88,10 @@ class RowGroupMetaDataPtr {
 
   /// Get the file offset of this Row Group
   int64_t fileOffset() const;
+
+  /// Returns the sorting columns for this row group, if set.
+  /// Maps parquet thrift SortingColumn to bolt SortColumnInfo.
+  std::vector<SortColumnInfo> sortingColumns() const;
 
  private:
   const void* ptr_;

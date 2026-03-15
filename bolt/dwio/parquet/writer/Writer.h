@@ -205,6 +205,10 @@ struct WriterOptions {
   // If 0 or less, threading is disabled (`set_use_threads` is set to false).
   int32_t threadPoolSize = 0;
 
+  /// Optional sorting columns metadata to write into each row group.
+  /// When set, each row group will be annotated with this sort order.
+  std::vector<arrow::SortingColumn> sortingColumns;
+
   std::shared_ptr<arrow::WriterProperties::Builder> getWriterPropertiesBuilder(
       arrow::MemoryPool* arrowPool) const;
   std::shared_ptr<arrow::ArrowWriterProperties::Builder>
