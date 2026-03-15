@@ -99,6 +99,18 @@ target_link_libraries(
   bolt_testutils
 )
 
+add_executable(bolt_parquet_sort_order_test ParquetSortOrderTest.cpp)
+add_test(
+  NAME bolt_parquet_sort_order_test
+  COMMAND bolt_parquet_sort_order_test
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+)
+target_link_libraries(
+  bolt_parquet_sort_order_test PRIVATE
+  bolt_testutils
+  ${TEST_LINK_LIBS}
+)
+
 if(${BOLT_ENABLE_ARROW})
 
   add_executable(bolt_dwio_parquet_rlebp_decoder_test RleBpDecoderTest.cpp)

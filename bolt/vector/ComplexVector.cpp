@@ -479,8 +479,12 @@ VectorPtr RowVector::slice(vector_size_t offset, vector_size_t length) const {
       children[i] = children_[i]->slice(offset, length);
     }
   }
-  return std::make_shared<RowVector>(
+  auto result = std::make_shared<RowVector>(
       pool_, type_, sliceNulls(offset, length), length, std::move(children));
+  // Slicing preserves sort order: a contiguous sub-range of sorted data is
+  // still sorted.
+  result->setSortOrder(sortOrder_);
+  return result;
 }
 
 BaseVector* RowVector::loadedVector() {

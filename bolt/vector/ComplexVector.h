@@ -36,6 +36,7 @@
 #include <folly/hash/Hash.h>
 #include <glog/logging.h>
 
+#include "bolt/common/base/SortOrderMetadata.h"
 #include "bolt/common/memory/AllocationPool.h"
 #include "bolt/type/Type.h"
 #include "bolt/vector/BaseVector.h"
@@ -264,6 +265,19 @@ class RowVector : public BaseVector {
 
   static bool isComposite(const std::shared_ptr<RowVector>& input);
 
+  /// Returns the sort order metadata attached to this RowVector, if any.
+  /// Producers (e.g., TableScan reading sorted parquet files) set this,
+  /// intermediate operators propagate or clear it, and consumers (OrderBy,
+  /// TopN, Window) check it to skip or simplify their work.
+  const std::optional<SortOrderMetadata>& sortOrder() const {
+    return sortOrder_;
+  }
+
+  /// Sets the sort order metadata for this RowVector.
+  void setSortOrder(std::optional<SortOrderMetadata> sortOrder) {
+    sortOrder_ = std::move(sortOrder);
+  }
+
  private:
   vector_size_t childSize() const {
     bool allConstant = false;
@@ -309,6 +323,10 @@ class RowVector : public BaseVector {
   // loadedVector is called, and reset to false when updateContainsLazyNotLoaded
   // is called (i.e. some children are likely updated to lazy).
   mutable bool childrenLoaded_ = false;
+
+  /// Optional sort order metadata. When set, indicates the data in this
+  /// RowVector is sorted according to the specified keys and scope.
+  std::optional<SortOrderMetadata> sortOrder_;
 };
 
 // class RowInfoTracker;
