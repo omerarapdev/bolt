@@ -598,12 +598,126 @@ TEST_F(ParquetSortOrderTest, TableScan_NoMetadata_NoneSorted) {
 // Layer 3.5: Operator Sort Order Propagation
 // ===========================================================================
 
-// TODO: Enable once FilterProject/Project sort metadata propagation is
-// implemented.
-// TEST_F(ParquetSortOrderTest, FilterPreservesSortOrder)
-// TEST_F(ParquetSortOrderTest, FilterProjectPreservesSortOrder)
-// TEST_F(ParquetSortOrderTest, ProjectPreservesSortOrder_KeyRetained)
-// TEST_F(ParquetSortOrderTest, ProjectClearsSortOrder_KeyDropped)
+TEST_F(ParquetSortOrderTest, FilterPreservesSortOrder) {
+  loadScenario(globalSortedFile_, globalSortedData_);
+  auto plan = PlanBuilder()
+                  .tableScan(testSchema())
+                  .filter("sort_key > 50")
+                  .planNode();
+  CursorParameters params;
+  params.planNode = plan;
+  params.maxDrivers = 1;
+  params.copyResult = false;
+  auto cursor = TaskCursor::create(params);
+  for (auto& split : splits_) {
+    cursor->task()->addSplit(
+        "0", exec::Split(std::shared_ptr(split)));
+  }
+  cursor->task()->noMoreSplits("0");
+  bool found = false;
+  while (cursor->moveNext()) {
+    auto* batch = cursor->current().get();
+    if (batch->size() > 0) {
+      ASSERT_TRUE(batch->sortOrder().has_value())
+          << "Filter should preserve sort order metadata";
+      EXPECT_EQ(batch->sortOrder()->scope, SortOrderMetadata::Scope::kGlobal);
+      ASSERT_EQ(batch->sortOrder()->sortKeys.size(), 1);
+      EXPECT_TRUE(batch->sortOrder()->sortKeys[0].ascending);
+      found = true;
+    }
+  }
+  ASSERT_TRUE(found);
+}
+
+TEST_F(ParquetSortOrderTest, FilterProjectPreservesSortOrder) {
+  loadScenario(globalSortedFile_, globalSortedData_);
+  // Project both columns plus a computed column; sort key (sort_key) survives.
+  auto plan = PlanBuilder()
+                  .tableScan(testSchema())
+                  .project({"sort_key", "value + 1 AS value_plus"})
+                  .planNode();
+  CursorParameters params;
+  params.planNode = plan;
+  params.maxDrivers = 1;
+  params.copyResult = false;
+  auto cursor = TaskCursor::create(params);
+  for (auto& split : splits_) {
+    cursor->task()->addSplit(
+        "0", exec::Split(std::shared_ptr(split)));
+  }
+  cursor->task()->noMoreSplits("0");
+  bool found = false;
+  while (cursor->moveNext()) {
+    auto* batch = cursor->current().get();
+    if (batch->size() > 0) {
+      ASSERT_TRUE(batch->sortOrder().has_value())
+          << "Projection retaining sort key should preserve sort order";
+      EXPECT_EQ(batch->sortOrder()->scope, SortOrderMetadata::Scope::kGlobal);
+      // sort_key is output column 0 in the projection
+      ASSERT_EQ(batch->sortOrder()->sortKeys.size(), 1);
+      EXPECT_EQ(batch->sortOrder()->sortKeys[0].columnIndex, 0);
+      EXPECT_TRUE(batch->sortOrder()->sortKeys[0].ascending);
+      found = true;
+    }
+  }
+  ASSERT_TRUE(found);
+}
+
+TEST_F(ParquetSortOrderTest, ProjectPreservesSortOrder_KeyRetained) {
+  loadScenario(globalSortedFile_, globalSortedData_);
+  // Project just sort_key — sort metadata should still be present.
+  auto plan = PlanBuilder()
+                  .tableScan(testSchema())
+                  .project({"sort_key"})
+                  .planNode();
+  CursorParameters params;
+  params.planNode = plan;
+  params.maxDrivers = 1;
+  params.copyResult = false;
+  auto cursor = TaskCursor::create(params);
+  for (auto& split : splits_) {
+    cursor->task()->addSplit(
+        "0", exec::Split(std::shared_ptr(split)));
+  }
+  cursor->task()->noMoreSplits("0");
+  bool found = false;
+  while (cursor->moveNext()) {
+    auto* batch = cursor->current().get();
+    if (batch->size() > 0) {
+      ASSERT_TRUE(batch->sortOrder().has_value())
+          << "Projection keeping sort key should preserve metadata";
+      EXPECT_EQ(batch->sortOrder()->scope, SortOrderMetadata::Scope::kGlobal);
+      found = true;
+    }
+  }
+  ASSERT_TRUE(found);
+}
+
+TEST_F(ParquetSortOrderTest, ProjectClearsSortOrder_KeyDropped) {
+  loadScenario(globalSortedFile_, globalSortedData_);
+  // Project only value — sort key is dropped, so metadata should be cleared.
+  auto plan = PlanBuilder()
+                  .tableScan(testSchema())
+                  .project({"value"})
+                  .planNode();
+  CursorParameters params;
+  params.planNode = plan;
+  params.maxDrivers = 1;
+  params.copyResult = false;
+  auto cursor = TaskCursor::create(params);
+  for (auto& split : splits_) {
+    cursor->task()->addSplit(
+        "0", exec::Split(std::shared_ptr(split)));
+  }
+  cursor->task()->noMoreSplits("0");
+  while (cursor->moveNext()) {
+    auto* batch = cursor->current().get();
+    if (batch->size() > 0) {
+      EXPECT_FALSE(batch->sortOrder().has_value())
+          << "Projection dropping sort key should clear metadata";
+    }
+  }
+}
 
 // ===========================================================================
 // Layer 4: End-to-End Query Correctness

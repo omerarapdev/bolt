@@ -37,6 +37,7 @@
 #include <cstdint>
 #include "bolt/common/base/Counters.h"
 #include "bolt/common/base/HashBuildSpillStats.h"
+#include "bolt/common/base/SortOrderMetadata.h"
 #include "bolt/common/base/StatsReporter.h"
 #include "bolt/common/base/SuccinctPrinter.h"
 #include "bolt/common/testutil/TestValue.h"
@@ -440,12 +441,42 @@ RowVectorPtr Operator::fillOutput(
       size,
       wrapResults ? mapping : nullptr);
 
-  return std::make_shared<RowVector>(
+  auto output = std::make_shared<RowVector>(
       operatorCtx_->pool(),
       outputType_,
       nullptr,
       size,
       std::move(projectedChildren));
+
+  // Propagate sort order metadata from input, remapping column indices
+  // through identity projections. Sort metadata is preserved only if ALL
+  // sort key columns survive as identity projections (not computed columns).
+  if (input_ && input_->sortOrder().has_value()) {
+    const auto& inputSortOrder = *input_->sortOrder();
+    // Build input→output column index mapping from identity projections.
+    std::unordered_map<uint32_t, uint32_t> inputToOutput;
+    for (const auto& proj : identityProjections_) {
+      inputToOutput[proj.inputChannel] = proj.outputChannel;
+    }
+    std::vector<SortColumnInfo> remappedKeys;
+    remappedKeys.reserve(inputSortOrder.sortKeys.size());
+    bool allKeysMapped = true;
+    for (const auto& key : inputSortOrder.sortKeys) {
+      auto it = inputToOutput.find(key.columnIndex);
+      if (it == inputToOutput.end()) {
+        allKeysMapped = false;
+        break;
+      }
+      remappedKeys.push_back(SortColumnInfo{
+          it->second, key.ascending, key.nullsFirst});
+    }
+    if (allKeysMapped && !remappedKeys.empty()) {
+      output->setSortOrder(SortOrderMetadata{
+          std::move(remappedKeys), inputSortOrder.scope});
+    }
+  }
+
+  return output;
 }
 
 RowVectorPtr Operator::fillOutput(
