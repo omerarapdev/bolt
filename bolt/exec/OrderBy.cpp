@@ -116,6 +116,10 @@ void OrderBy::addInput(RowVectorPtr input) {
     passThroughBatches_.push_back(std::move(input));
     return;
   }
+  if (mergeMode_) {
+    mergeBatches_.push_back(std::move(input));
+    return;
+  }
   sortBuffer_->addInput(input);
 }
 
@@ -125,16 +129,18 @@ void OrderBy::checkSortElimination(const RowVectorPtr& input) {
     return;
   }
   const auto& sortOrder = *input->sortOrder();
-  if (sortOrder.scope != SortOrderMetadata::Scope::kGlobal) {
-    return;
-  }
   if (!sortOrder.satisfies(requiredSortKeys_)) {
     return;
   }
-  // Input is already globally sorted by the required keys — skip sorting.
-  passThrough_ = true;
-  // Release the sort buffer since we won't need it.
-  sortBuffer_.reset();
+  if (sortOrder.scope == SortOrderMetadata::Scope::kGlobal) {
+    // Input is already globally sorted by the required keys — skip sorting.
+    passThrough_ = true;
+    sortBuffer_.reset();
+  } else if (sortOrder.scope == SortOrderMetadata::Scope::kLocal) {
+    // Each batch is sorted individually — use merge instead of full sort.
+    mergeMode_ = true;
+    sortBuffer_.reset();
+  }
 }
 
 void OrderBy::reclaim(
@@ -153,7 +159,7 @@ void OrderBy::reclaim(
 
 void OrderBy::noMoreInput() {
   Operator::noMoreInput();
-  if (passThrough_) {
+  if (passThrough_ || mergeMode_) {
     return;
   }
   sortBuffer_->noMoreInput();
@@ -177,6 +183,10 @@ RowVectorPtr OrderBy::getOutput() {
       finished_ = true;
     }
     return output;
+  }
+
+  if (mergeMode_) {
+    return getMergedOutput();
   }
 
   // When the OrderBy operator has no more output, the sortbuffer memory is
@@ -204,6 +214,115 @@ RowVectorPtr OrderBy::getOutput() {
       folly::to<std::string>(sortBuffer_->numOutputRows()));
 
   return output;
+}
+
+RowVectorPtr OrderBy::getMergedOutput() {
+  if (!mergeInitialized_) {
+    mergeInitialized_ = true;
+    mergeCursors_.resize(mergeBatches_.size(), 0);
+    // Remove empty batches.
+    for (int i = static_cast<int>(mergeBatches_.size()) - 1; i >= 0; --i) {
+      if (mergeBatches_[i]->size() == 0) {
+        mergeBatches_.erase(mergeBatches_.begin() + i);
+        mergeCursors_.erase(mergeCursors_.begin() + i);
+      }
+    }
+  }
+
+  // Check if all batches are exhausted.
+  bool allDone = true;
+  for (size_t i = 0; i < mergeBatches_.size(); ++i) {
+    if (mergeCursors_[i] < mergeBatches_[i]->size()) {
+      allDone = false;
+      break;
+    }
+  }
+  if (allDone) {
+    finished_ = true;
+    mergeBatches_.clear();
+    return nullptr;
+  }
+
+  // Build compare flags for the sort key columns.
+  std::vector<CompareFlags> compareFlags;
+  compareFlags.reserve(requiredSortKeys_.size());
+  for (const auto& key : requiredSortKeys_) {
+    compareFlags.push_back(CompareFlags{
+        key.nullsFirst,
+        key.ascending,
+        false,
+        CompareFlags::NullHandlingMode::kNullAsValue});
+  }
+
+  // K-way merge: pick rows in sorted order across batches.
+  // Build an output batch of up to maxOutputRows_ rows.
+  const auto outputRows = maxOutputRows_;
+  std::vector<std::pair<size_t, vector_size_t>> mergedIndices;
+  mergedIndices.reserve(outputRows);
+
+  for (uint32_t r = 0; r < outputRows; ++r) {
+    // Find the batch with the smallest current element.
+    int bestBatch = -1;
+    for (size_t i = 0; i < mergeBatches_.size(); ++i) {
+      if (mergeCursors_[i] >= mergeBatches_[i]->size()) {
+        continue;
+      }
+      if (bestBatch == -1) {
+        bestBatch = static_cast<int>(i);
+        continue;
+      }
+      // Compare current row of batch i vs current row of bestBatch
+      // across all sort key columns.
+      bool iIsBetter = false;
+      for (size_t k = 0; k < requiredSortKeys_.size(); ++k) {
+        auto colIdx = requiredSortKeys_[k].columnIndex;
+        auto cmp = mergeBatches_[i]
+                        ->childAt(colIdx)
+                        ->compare(
+                            mergeBatches_[bestBatch]->childAt(colIdx).get(),
+                            mergeCursors_[i],
+                            mergeCursors_[bestBatch],
+                            compareFlags[k]);
+        if (cmp.has_value() && cmp.value() < 0) {
+          iIsBetter = true;
+          break;
+        }
+        if (cmp.has_value() && cmp.value() > 0) {
+          break;
+        }
+        // Equal on this key, continue to next key.
+      }
+      if (iIsBetter) {
+        bestBatch = static_cast<int>(i);
+      }
+    }
+    if (bestBatch == -1) {
+      break;
+    }
+    mergedIndices.emplace_back(bestBatch, mergeCursors_[bestBatch]);
+    ++mergeCursors_[bestBatch];
+  }
+
+  if (mergedIndices.empty()) {
+    finished_ = true;
+    mergeBatches_.clear();
+    return nullptr;
+  }
+
+  // Build the output RowVector by gathering rows from the batches.
+  auto numOutput = mergedIndices.size();
+  std::vector<VectorPtr> outputColumns(outputType_->size());
+  for (size_t col = 0; col < outputType_->size(); ++col) {
+    // Create a flat vector for each output column.
+    auto baseVec = BaseVector::create(outputType_->childAt(col), numOutput, pool());
+    for (size_t r = 0; r < numOutput; ++r) {
+      auto [batchIdx, rowIdx] = mergedIndices[r];
+      baseVec->copy(mergeBatches_[batchIdx]->childAt(col).get(), r, rowIdx, 1);
+    }
+    outputColumns[col] = std::move(baseVec);
+  }
+  return std::make_shared<RowVector>(
+      pool(), outputType_, nullptr, numOutput, std::move(outputColumns));
 }
 
 void OrderBy::close() {

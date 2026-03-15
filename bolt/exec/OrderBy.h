@@ -75,8 +75,10 @@ class OrderBy : public Operator {
   }
 
   bool canReclaim() const override {
-    // sortBuffer_ may be released; pass-through mode has nothing to reclaim.
-    return Operator::canReclaim() && sortBuffer_ && !passThrough_;
+    // sortBuffer_ may be released; pass-through/merge mode has nothing to
+    // reclaim.
+    return Operator::canReclaim() && sortBuffer_ && !passThrough_ &&
+        !mergeMode_;
   }
 
   void reclaim(uint64_t targetBytes, memory::MemoryReclaimer::Stats& stats)
@@ -99,11 +101,22 @@ class OrderBy : public Operator {
   bool finished_ = false;
   uint32_t maxOutputRows_;
 
+  // Produces merged output from locally-sorted batches using k-way merge.
+  RowVectorPtr getMergedOutput();
+
   // Sort elimination: if input is already globally sorted by the required
   // keys, we bypass the SortBuffer entirely and pass data through.
   std::vector<SortColumnInfo> requiredSortKeys_;
   bool checkedSortElimination_ = false;
   bool passThrough_ = false;
   std::deque<RowVectorPtr> passThroughBatches_;
+
+  // Merge mode: when input has kLocal scope, each batch is sorted internally.
+  // We merge the sorted batches instead of doing a full sort.
+  bool mergeMode_ = false;
+  std::vector<RowVectorPtr> mergeBatches_;
+  // Per-batch cursor position for k-way merge.
+  std::vector<vector_size_t> mergeCursors_;
+  bool mergeInitialized_ = false;
 };
 } // namespace bytedance::bolt::exec
