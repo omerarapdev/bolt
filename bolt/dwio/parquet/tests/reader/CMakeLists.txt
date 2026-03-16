@@ -49,6 +49,7 @@ target_link_libraries(
 add_executable(bolt_parquet_filter_test
   E2EFilterTest.cpp
   ParquetDictionaryFilterTest.cpp
+  ParquetPageIndexFilterTest.cpp
   ParquetRowGroupFilterTest.cpp
 )
 

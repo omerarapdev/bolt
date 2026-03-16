@@ -205,6 +205,9 @@ std::shared_ptr<WriterProperties::Builder> getArrowParquetWriterOptionsBuilder(
   if (!options.sortingColumns.empty()) {
     properties = properties->set_sorting_columns(options.sortingColumns);
   }
+  if (options.writePageIndex) {
+    properties = properties->enable_write_page_index();
+  }
   return builder;
 }
 

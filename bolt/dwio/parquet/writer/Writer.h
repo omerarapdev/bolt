@@ -209,6 +209,9 @@ struct WriterOptions {
   /// When set, each row group will be annotated with this sort order.
   std::vector<arrow::SortingColumn> sortingColumns;
 
+  /// Enable writing ColumnIndex and OffsetIndex (page index) for all columns.
+  bool writePageIndex = false;
+
   std::shared_ptr<arrow::WriterProperties::Builder> getWriterPropertiesBuilder(
       arrow::MemoryPool* arrowPool) const;
   std::shared_ptr<arrow::ArrowWriterProperties::Builder>
