@@ -49,7 +49,8 @@ std::unique_ptr<dwio::common::FormatData> ParquetParams::toFormatData(
       schemaHelper_,
       enableDictionaryFilter_,
       decodeRepDefPageCount_,
-      parquetRepDefMemoryLimit_);
+      parquetRepDefMemoryLimit_,
+      enablePageIndexFilter_);
 }
 
 void ParquetData::filterRowGroups(
@@ -58,6 +59,9 @@ void ParquetData::filterRowGroups(
     const dwio::common::StatsContext& /*writerContext*/,
     FilterRowGroupsResult& result,
     dwio::common::BufferedInput& input) {
+  // Store filter pointer for page-level filtering in enqueueRowGroup().
+  currentFilter_ = scanSpec.filter();
+
   result.totalCount = std::max<int>(result.totalCount, rowGroups_.size());
   auto nwords = bits::nwords(result.totalCount);
   if (result.filterResult.size() < nwords) {
@@ -355,6 +359,28 @@ void ParquetData::enqueueRowGroup(
 
   auto id = dwio::common::StreamIdentifier(type_->column());
   streams_[index] = input.enqueue({chunkReadOffset, readSize}, &id);
+
+  // Page-level filtering: load ColumnIndex and compute skip bitmap.
+  if (enablePageIndexFilter_ && currentFilter_ && !type_->type()->isMap()) {
+    auto column = type_->column();
+    auto colIndex = loadColumnIndex(index, column, input);
+    auto offIndex = loadOffsetIndex(index, column, input);
+    if (colIndex && offIndex) {
+      auto bitmap =
+          computePageSkipBitmap(index, currentFilter_, *colIndex, *offIndex);
+      // Only store if at least one page can be skipped.
+      bool hasSkips = false;
+      for (bool skip : bitmap) {
+        if (skip) {
+          hasSkips = true;
+          break;
+        }
+      }
+      if (hasSkips) {
+        pageSkipBitmaps_[index] = std::move(bitmap);
+      }
+    }
+  }
 }
 
 dwio::common::PositionProvider ParquetData::seekToRowGroup(int64_t index) {
@@ -372,6 +398,14 @@ dwio::common::PositionProvider ParquetData::seekToRowGroup(int64_t index) {
       metadata.codec,
       metadata.total_compressed_size,
       statis_);
+
+  // Pass page skip bitmap to PageReader if available.
+  auto it = pageSkipBitmaps_.find(index);
+  if (it != pageSkipBitmaps_.end()) {
+    reader_->setPageSkipBitmap(std::move(it->second));
+    pageSkipBitmaps_.erase(it);
+  }
+
   reader_->setDecodeRepDefPageCount(decodeRepDefPageCount_);
   reader_->setParquetRepDefMemoryLimit(parquetRepDefMemoryLimit_);
 
@@ -459,6 +493,143 @@ bool ParquetData::checkColumnFilter(
     // If no statistics available, conservatively pass through
     return true;
   }
+}
+
+std::unique_ptr<thrift::ColumnIndex> ParquetData::loadColumnIndex(
+    uint32_t rowGroupId,
+    uint32_t columnId,
+    dwio::common::BufferedInput& input) {
+  auto& columnChunk = rowGroups_[rowGroupId].columns[columnId];
+
+  if (!columnChunk.__isset.column_index_offset ||
+      !columnChunk.__isset.column_index_length ||
+      columnChunk.column_index_length <= 0) {
+    return nullptr;
+  }
+
+  auto offset = columnChunk.column_index_offset;
+  auto length = columnChunk.column_index_length;
+  auto fileLength = input.getReadFile()->size();
+  BOLT_CHECK_LE(
+      static_cast<uint64_t>(offset + length),
+      fileLength,
+      "ColumnIndex extends beyond file");
+
+  auto stream =
+      input.read(offset, length, dwio::common::LogType::HEADER);
+  std::vector<char> copy(length);
+  const char* bufferStart = nullptr;
+  const char* bufferEnd = nullptr;
+  dwio::common::readBytes(
+      length, stream.get(), copy.data(), bufferStart, bufferEnd);
+
+  auto thriftTransport = std::make_shared<thrift::ThriftBufferedTransport>(
+      copy.data(), length);
+  auto thriftProtocol =
+      std::make_unique<apache::thrift::protocol::TCompactProtocolT<
+          thrift::ThriftBufferedTransport>>(thriftTransport);
+
+  auto columnIndex = std::make_unique<thrift::ColumnIndex>();
+  columnIndex->read(thriftProtocol.get());
+  return columnIndex;
+}
+
+std::unique_ptr<thrift::OffsetIndex> ParquetData::loadOffsetIndex(
+    uint32_t rowGroupId,
+    uint32_t columnId,
+    dwio::common::BufferedInput& input) {
+  auto& columnChunk = rowGroups_[rowGroupId].columns[columnId];
+
+  if (!columnChunk.__isset.offset_index_offset ||
+      !columnChunk.__isset.offset_index_length ||
+      columnChunk.offset_index_length <= 0) {
+    return nullptr;
+  }
+
+  auto offset = columnChunk.offset_index_offset;
+  auto length = columnChunk.offset_index_length;
+  auto fileLength = input.getReadFile()->size();
+  BOLT_CHECK_LE(
+      static_cast<uint64_t>(offset + length),
+      fileLength,
+      "OffsetIndex extends beyond file");
+
+  auto stream =
+      input.read(offset, length, dwio::common::LogType::HEADER);
+  std::vector<char> copy(length);
+  const char* bufferStart = nullptr;
+  const char* bufferEnd = nullptr;
+  dwio::common::readBytes(
+      length, stream.get(), copy.data(), bufferStart, bufferEnd);
+
+  auto thriftTransport = std::make_shared<thrift::ThriftBufferedTransport>(
+      copy.data(), length);
+  auto thriftProtocol =
+      std::make_unique<apache::thrift::protocol::TCompactProtocolT<
+          thrift::ThriftBufferedTransport>>(thriftTransport);
+
+  auto offsetIndex = std::make_unique<thrift::OffsetIndex>();
+  offsetIndex->read(thriftProtocol.get());
+  return offsetIndex;
+}
+
+std::vector<bool> ParquetData::computePageSkipBitmap(
+    uint32_t rowGroupId,
+    common::Filter* filter,
+    const thrift::ColumnIndex& columnIndex,
+    const thrift::OffsetIndex& offsetIndex) {
+  auto numPages = columnIndex.null_pages.size();
+  std::vector<bool> skipBitmap(numPages, false);
+
+  if (!filter || numPages == 0) {
+    return skipBitmap;
+  }
+
+  // Validate ColumnIndex and OffsetIndex page counts match.
+  if (numPages != offsetIndex.page_locations.size()) {
+    VLOG(1) << "ColumnIndex/OffsetIndex page count mismatch ("
+            << numPages << " vs " << offsetIndex.page_locations.size()
+            << "), skipping page-level filtering";
+    return skipBitmap;
+  }
+
+  auto type = type_->type();
+  auto totalRowsInRowGroup = rowGroups_[rowGroupId].num_rows;
+
+  for (size_t pageIdx = 0; pageIdx < numPages; ++pageIdx) {
+    // Compute rows in this page from OffsetIndex first_row_index differences.
+    uint64_t numRowsInPage;
+    if (pageIdx + 1 < numPages) {
+      numRowsInPage =
+          offsetIndex.page_locations[pageIdx + 1].first_row_index -
+          offsetIndex.page_locations[pageIdx].first_row_index;
+    } else {
+      numRowsInPage =
+          totalRowsInRowGroup -
+          offsetIndex.page_locations[pageIdx].first_row_index;
+    }
+
+    bool isNullPage = columnIndex.null_pages[pageIdx];
+    std::optional<int64_t> nullCount;
+    if (columnIndex.__isset.null_counts &&
+        pageIdx < columnIndex.null_counts.size()) {
+      nullCount = columnIndex.null_counts[pageIdx];
+    }
+
+    auto pageStats = buildColumnStatisticsFromPageIndex(
+        columnIndex.min_values[pageIdx],
+        columnIndex.max_values[pageIdx],
+        isNullPage,
+        nullCount,
+        numRowsInPage,
+        *type);
+
+    if (!testFilter(filter, pageStats.get(), numRowsInPage, type)) {
+      skipBitmap[pageIdx] = true;
+    }
+  }
+
+  return skipBitmap;
 }
 
 } // namespace bytedance::bolt::parquet

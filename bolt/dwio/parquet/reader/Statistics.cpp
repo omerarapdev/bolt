@@ -130,4 +130,44 @@ std::unique_ptr<dwio::common::ColumnStatistics> buildColumnStatisticsFromThrift(
   }
 }
 
+std::unique_ptr<dwio::common::ColumnStatistics>
+buildColumnStatisticsFromPageIndex(
+    const std::string& encodedMin,
+    const std::string& encodedMax,
+    bool isNullPage,
+    std::optional<int64_t> nullCount,
+    uint64_t numRowsInPage,
+    const bolt::Type& type) {
+  if (isNullPage) {
+    // Page is all nulls.
+    return std::make_unique<dwio::common::ColumnStatistics>(
+        /*valueCount=*/std::optional<uint64_t>(0),
+        /*hasNull=*/std::optional<bool>(true),
+        /*rawSize=*/std::nullopt,
+        /*size=*/std::nullopt);
+  }
+
+  // Build a synthetic thrift::Statistics from the ColumnIndex encoded values.
+  // ColumnIndex uses the same PLAIN encoding as Statistics.min_value/max_value.
+  thrift::Statistics syntheticStats;
+  syntheticStats.__set_min_value(encodedMin);
+  syntheticStats.__set_max_value(encodedMax);
+  if (nullCount.has_value()) {
+    syntheticStats.__set_null_count(nullCount.value());
+  }
+
+  // Delegate to existing builder (no bloom filters at page level).
+  std::vector<std::pair<
+      std::unique_ptr<struct NgramTokenExtractor>,
+      std::unique_ptr<NGramBloomFilter>>>
+      emptyTokenFilters;
+
+  return buildColumnStatisticsFromThrift(
+      syntheticStats,
+      nullptr, // no bloom filter
+      std::move(emptyTokenFilters),
+      type,
+      numRowsInPage);
+}
+
 } // namespace bytedance::bolt::parquet

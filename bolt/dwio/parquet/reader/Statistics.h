@@ -97,4 +97,16 @@ std::unique_ptr<dwio::common::ColumnStatistics> buildColumnStatisticsFromThrift(
     const bolt::Type& type,
     uint64_t numRowsInRowGroup);
 
+/// Builds a ColumnStatistics from raw encoded min/max values as stored in
+/// ColumnIndex. The encoding is the same PLAIN encoding used in
+/// Statistics.min_value/max_value.
+std::unique_ptr<dwio::common::ColumnStatistics>
+buildColumnStatisticsFromPageIndex(
+    const std::string& encodedMin,
+    const std::string& encodedMax,
+    bool isNullPage,
+    std::optional<int64_t> nullCount,
+    uint64_t numRowsInPage,
+    const bolt::Type& type);
+
 } // namespace bytedance::bolt::parquet

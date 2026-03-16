@@ -61,7 +61,8 @@ class ParquetParams : public dwio::common::FormatParams {
       const SchemaHelper& schemaHelper,
       bool enableDictionaryFilter,
       int32_t decodeRepDefPageCount,
-      int32_t parquetRepDefMemoryLimit)
+      int32_t parquetRepDefMemoryLimit,
+      bool enablePageIndexFilter = true)
       : FormatParams(pool, stats),
         metaData_(metaData),
         timestampPrecision_(timestampPrecision),
@@ -69,7 +70,8 @@ class ParquetParams : public dwio::common::FormatParams {
         schemaHelper_(schemaHelper),
         enableDictionaryFilter_(enableDictionaryFilter),
         decodeRepDefPageCount_(decodeRepDefPageCount),
-        parquetRepDefMemoryLimit_(parquetRepDefMemoryLimit) {}
+        parquetRepDefMemoryLimit_(parquetRepDefMemoryLimit),
+        enablePageIndexFilter_(enablePageIndexFilter) {}
 
   std::unique_ptr<dwio::common::FormatData> toFormatData(
       const std::shared_ptr<const dwio::common::TypeWithId>& type,
@@ -83,6 +85,10 @@ class ParquetParams : public dwio::common::FormatParams {
     return enableDictionaryFilter_;
   }
 
+  bool enablePageIndexFilter() const {
+    return enablePageIndexFilter_;
+  }
+
  private:
   const thrift::FileMetaData& metaData_;
   const TimestampPrecision timestampPrecision_;
@@ -91,6 +97,7 @@ class ParquetParams : public dwio::common::FormatParams {
   const bool enableDictionaryFilter_;
   const int32_t decodeRepDefPageCount_;
   const int32_t parquetRepDefMemoryLimit_;
+  const bool enablePageIndexFilter_;
 };
 
 /// Format-specific data created for each leaf column of a Parquet rowgroup.
@@ -105,7 +112,8 @@ class ParquetData : public dwio::common::FormatData {
       const SchemaHelper& schemaHelper,
       bool enableDictionaryFilter,
       int32_t decodeRepDefPageCount,
-      int32_t parquetRepDefMemoryLimit)
+      int32_t parquetRepDefMemoryLimit,
+      bool enablePageIndexFilter = true)
       : pool_(pool),
         type_(std::static_pointer_cast<const ParquetTypeWithId>(type)),
         rowGroups_(rowGroups),
@@ -117,7 +125,8 @@ class ParquetData : public dwio::common::FormatData {
         schemaHelper_(schemaHelper),
         enableDictionaryFilter_(enableDictionaryFilter),
         decodeRepDefPageCount_(decodeRepDefPageCount),
-        parquetRepDefMemoryLimit_(parquetRepDefMemoryLimit) {
+        parquetRepDefMemoryLimit_(parquetRepDefMemoryLimit),
+        enablePageIndexFilter_(enablePageIndexFilter) {
     rowGroupOffsets_ = std::vector<int64_t>(rowGroups_.size());
     rowGroupOffsets_[0] = 0;
     for (int32_t i = 1; i < rowGroups_.size(); ++i) {
@@ -287,6 +296,28 @@ class ParquetData : public dwio::common::FormatData {
       const TypePtr& type,
       size_t rowGroupId);
 
+  /// Loads the ColumnIndex for the given row group and column from the file.
+  /// Returns nullptr if not available.
+  std::unique_ptr<thrift::ColumnIndex> loadColumnIndex(
+      uint32_t rowGroupId,
+      uint32_t columnId,
+      dwio::common::BufferedInput& input);
+
+  /// Loads the OffsetIndex for the given row group and column from the file.
+  /// Returns nullptr if not available.
+  std::unique_ptr<thrift::OffsetIndex> loadOffsetIndex(
+      uint32_t rowGroupId,
+      uint32_t columnId,
+      dwio::common::BufferedInput& input);
+
+  /// Computes a page skip bitmap for the given row group using ColumnIndex
+  /// stats. Returns a vector<bool> where true means "skip this page".
+  std::vector<bool> computePageSkipBitmap(
+      uint32_t rowGroupId,
+      common::Filter* filter,
+      const thrift::ColumnIndex& columnIndex,
+      const thrift::OffsetIndex& offsetIndex);
+
  protected:
   memory::MemoryPool& pool_;
   std::shared_ptr<const ParquetTypeWithId> type_;
@@ -317,6 +348,16 @@ class ParquetData : public dwio::common::FormatData {
   const bool enableDictionaryFilter_;
   const int32_t decodeRepDefPageCount_;
   const int32_t parquetRepDefMemoryLimit_;
+  const bool enablePageIndexFilter_;
+
+  /// Filter pointer set during filterRowGroups(), used in enqueueRowGroup()
+  /// for page-level filtering. The filter outlives this object (owned by
+  /// ScanSpec).
+  common::Filter* currentFilter_{nullptr};
+
+  /// Cached page skip bitmaps computed during enqueueRowGroup().
+  /// Key is row group index. Consumed and erased in seekToRowGroup().
+  std::unordered_map<uint32_t, std::vector<bool>> pageSkipBitmaps_;
 };
 
 } // namespace bytedance::bolt::parquet
