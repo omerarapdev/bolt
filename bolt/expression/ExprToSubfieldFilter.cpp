@@ -30,6 +30,8 @@
 
 #include "bolt/expression/ExprToSubfieldFilter.h"
 #include "bolt/expression/Expr.h"
+#include "bolt/type/filter/Cast.h"
+#include "bolt/type/filter/MapSubscriptFilter.h"
 
 using namespace bytedance::bolt;
 namespace bytedance::bolt::exec {
@@ -540,6 +542,22 @@ combine(common::Subfield& subfield, std::unique_ptr<common::Filter>& filter) {
 
   return std::nullopt;
 }
+
+/// Check if 'expr' is a map subscript call (element_at or subscript).
+const core::CallTypedExpr* asMapSubscriptCall(const core::ITypedExpr* expr) {
+  auto* call = dynamic_cast<const core::CallTypedExpr*>(expr);
+  if (!call) {
+    return nullptr;
+  }
+  if (call->name() != "element_at" && call->name() != "subscript") {
+    return nullptr;
+  }
+  if (call->inputs().size() != 2) {
+    return nullptr;
+  }
+  return call;
+}
+
 } // namespace
 
 std::optional<std::pair<common::Subfield, std::unique_ptr<common::Filter>>>
@@ -553,68 +571,163 @@ PrestoExprToSubfieldFilterParser::leafCallToSubfieldFilter(
 
   const auto* leftSide = call.inputs()[0].get();
 
+  // Classify the left side of the comparison expression.
+  // We support three patterns:
+  //   1. Direct column reference: toSubfield succeeds (e.g., "a < 10")
+  //   2. Map subscript: element_at(map_col, key) or subscript(map_col, key)
+  //   3. Cast expression: cast(col as type)
+  enum class LeftSideKind { kSubfield, kMapSubscript, kCast, kUnknown };
+  LeftSideKind leftKind = LeftSideKind::kUnknown;
   common::Subfield subfield;
-  if (call.name() == "eq") {
-    if (toSubfield(leftSide, subfield)) {
-      auto filter = negated ? makeNotEqualFilter(call.inputs()[1], evaluator)
-                            : makeEqualFilter(call.inputs()[1], evaluator);
+  const core::CallTypedExpr* subscriptCall = nullptr;
+  const core::CastTypedExpr* castExpr = nullptr;
 
-      return combine(subfield, filter);
+  if (toSubfield(leftSide, subfield)) {
+    leftKind = LeftSideKind::kSubfield;
+  } else if ((subscriptCall = asMapSubscriptCall(leftSide)) != nullptr) {
+    if (toSubfield(subscriptCall->inputs()[0].get(), subfield)) {
+      leftKind = LeftSideKind::kMapSubscript;
     }
-  } else if (call.name() == "neq") {
-    if (toSubfield(leftSide, subfield)) {
-      auto filter = negated ? makeEqualFilter(call.inputs()[1], evaluator)
-                            : makeNotEqualFilter(call.inputs()[1], evaluator);
-      return combine(subfield, filter);
+  } else if (
+      (castExpr = dynamic_cast<const core::CastTypedExpr*>(leftSide)) !=
+      nullptr) {
+    if (castExpr->inputs().size() == 1 &&
+        toSubfield(castExpr->inputs()[0].get(), subfield)) {
+      leftKind = LeftSideKind::kCast;
     }
-  } else if (call.name() == "lte") {
-    if (toSubfield(leftSide, subfield)) {
-      auto filter = negated
-          ? makeGreaterThanFilter(call.inputs()[1], evaluator)
-          : makeLessThanOrEqualFilter(call.inputs()[1], evaluator);
-      return combine(subfield, filter);
-    }
-  } else if (call.name() == "lt") {
-    if (toSubfield(leftSide, subfield)) {
-      auto filter = negated
-          ? makeGreaterThanOrEqualFilter(call.inputs()[1], evaluator)
-          : makeLessThanFilter(call.inputs()[1], evaluator);
-      return combine(subfield, filter);
-    }
-  } else if (call.name() == "gte") {
-    if (toSubfield(leftSide, subfield)) {
-      auto filter = negated
-          ? makeLessThanFilter(call.inputs()[1], evaluator)
-          : makeGreaterThanOrEqualFilter(call.inputs()[1], evaluator);
-      return combine(subfield, filter);
-    }
-  } else if (call.name() == "gt") {
-    if (toSubfield(leftSide, subfield)) {
-      auto filter = negated
-          ? makeLessThanOrEqualFilter(call.inputs()[1], evaluator)
-          : makeGreaterThanFilter(call.inputs()[1], evaluator);
-      return combine(subfield, filter);
-    }
-  } else if (call.name() == "between") {
-    if (toSubfield(leftSide, subfield)) {
-      auto filter = makeBetweenFilter(
-          call.inputs()[1], call.inputs()[2], evaluator, negated);
-      return combine(subfield, filter);
-    }
-  } else if (call.name() == "in") {
-    if (toSubfield(leftSide, subfield)) {
-      auto filter = makeInFilter(call.inputs()[1], evaluator, negated);
-      return combine(subfield, filter);
-    }
-  } else if (call.name() == "is_null") {
-    if (toSubfield(leftSide, subfield)) {
+  }
+
+  if (leftKind == LeftSideKind::kUnknown) {
+    return std::nullopt;
+  }
+
+  // Handle is_null specially — it doesn't have a value operand and
+  // only makes sense for direct subfield references.
+  if (call.name() == "is_null") {
+    if (leftKind == LeftSideKind::kSubfield) {
       if (negated) {
         return std::make_pair(std::move(subfield), isNotNull());
       }
       return std::make_pair(std::move(subfield), isNull());
     }
+    return std::nullopt;
   }
-  return std::nullopt;
+
+  // Create the value filter based on the comparison operator.
+  std::unique_ptr<common::Filter> valueFilter;
+  if (call.name() == "eq") {
+    valueFilter = negated ? makeNotEqualFilter(call.inputs()[1], evaluator)
+                          : makeEqualFilter(call.inputs()[1], evaluator);
+  } else if (call.name() == "neq") {
+    valueFilter = negated ? makeEqualFilter(call.inputs()[1], evaluator)
+                          : makeNotEqualFilter(call.inputs()[1], evaluator);
+  } else if (call.name() == "lte") {
+    valueFilter = negated
+        ? makeGreaterThanFilter(call.inputs()[1], evaluator)
+        : makeLessThanOrEqualFilter(call.inputs()[1], evaluator);
+  } else if (call.name() == "lt") {
+    valueFilter = negated
+        ? makeGreaterThanOrEqualFilter(call.inputs()[1], evaluator)
+        : makeLessThanFilter(call.inputs()[1], evaluator);
+  } else if (call.name() == "gte") {
+    valueFilter = negated ? makeLessThanFilter(call.inputs()[1], evaluator)
+                          : makeGreaterThanOrEqualFilter(
+                                call.inputs()[1], evaluator);
+  } else if (call.name() == "gt") {
+    valueFilter = negated
+        ? makeLessThanOrEqualFilter(call.inputs()[1], evaluator)
+        : makeGreaterThanFilter(call.inputs()[1], evaluator);
+  } else if (call.name() == "between") {
+    valueFilter = makeBetweenFilter(
+        call.inputs()[1], call.inputs()[2], evaluator, negated);
+  } else if (call.name() == "in") {
+    valueFilter = makeInFilter(call.inputs()[1], evaluator, negated);
+  } else {
+    return std::nullopt;
+  }
+
+  if (!valueFilter) {
+    return std::nullopt;
+  }
+
+  // Wrap the filter based on the left side classification.
+  switch (leftKind) {
+    case LeftSideKind::kSubfield:
+      return std::make_pair(std::move(subfield), std::move(valueFilter));
+
+    case LeftSideKind::kMapSubscript: {
+      // Extract the key constant from the subscript call.
+      auto keyConstant =
+          toConstant(subscriptCall->inputs()[1], evaluator);
+      if (!keyConstant) {
+        return std::nullopt;
+      }
+      auto sharedValueFilter =
+          std::shared_ptr<const common::Filter>(std::move(valueFilter));
+      std::unique_ptr<common::Filter> mapFilter;
+      switch (keyConstant->typeKind()) {
+        case TypeKind::VARCHAR: {
+          auto key = std::string(singleValue<StringView>(keyConstant));
+          auto keyFilter = std::make_shared<common::BytesValues>(
+              std::vector<std::string>{key}, false);
+          mapFilter = common::createMapSubscriptFilter(
+              key, std::move(sharedValueFilter), std::move(keyFilter));
+          break;
+        }
+        case TypeKind::TINYINT: {
+          int64_t key = singleValue<int8_t>(keyConstant);
+          auto keyFilter =
+              std::make_shared<common::BigintRange>(key, key, false);
+          mapFilter = common::createMapSubscriptFilter(
+              key, std::move(sharedValueFilter), std::move(keyFilter));
+          break;
+        }
+        case TypeKind::SMALLINT: {
+          int64_t key = singleValue<int16_t>(keyConstant);
+          auto keyFilter =
+              std::make_shared<common::BigintRange>(key, key, false);
+          mapFilter = common::createMapSubscriptFilter(
+              key, std::move(sharedValueFilter), std::move(keyFilter));
+          break;
+        }
+        case TypeKind::INTEGER: {
+          int64_t key = singleValue<int32_t>(keyConstant);
+          auto keyFilter =
+              std::make_shared<common::BigintRange>(key, key, false);
+          mapFilter = common::createMapSubscriptFilter(
+              key, std::move(sharedValueFilter), std::move(keyFilter));
+          break;
+        }
+        case TypeKind::BIGINT: {
+          int64_t key = singleValue<int64_t>(keyConstant);
+          auto keyFilter =
+              std::make_shared<common::BigintRange>(key, key, false);
+          mapFilter = common::createMapSubscriptFilter(
+              key, std::move(sharedValueFilter), std::move(keyFilter));
+          break;
+        }
+        default:
+          return std::nullopt;
+      }
+      return std::make_pair(std::move(subfield), std::move(mapFilter));
+    }
+
+    case LeftSideKind::kCast: {
+      auto sourceType = castExpr->inputs()[0]->type();
+      auto targetType = castExpr->type();
+      auto sharedInnerFilter =
+          std::shared_ptr<const common::Filter>(std::move(valueFilter));
+      auto castFilter = common::createCastFilter(
+          sourceType, targetType, sharedInnerFilter);
+      if (!castFilter) {
+        return std::nullopt;
+      }
+      return std::make_pair(std::move(subfield), std::move(castFilter));
+    }
+
+    default:
+      return std::nullopt;
+  }
 }
 
 } // namespace bytedance::bolt::exec

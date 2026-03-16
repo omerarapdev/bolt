@@ -35,6 +35,8 @@
 #include "bolt/parse/Expressions.h"
 #include "bolt/parse/ExpressionsParser.h"
 #include "bolt/parse/TypeResolver.h"
+#include "bolt/type/filter/MapSubscriptFilter.h"
+#include "bolt/type/filter/Cast.h"
 
 using bytedance::bolt::common::Subfield;
 
@@ -262,5 +264,354 @@ TEST_F(ExprToSubfieldFilterTest, dereferenceWithEmptyField) {
 
   ASSERT_FALSE(filter);
 }
+
+// ---------- Map subscript filter pushdown tests ----------
+
+TEST_F(ExprToSubfieldFilterTest, mapSubscriptLt) {
+  auto call = parseCallExpr(
+      "element_at(b, 'price') < 10",
+      ROW({{"b", MAP(VARCHAR(), BIGINT())}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+
+  ASSERT_TRUE(filter);
+  validateSubfield(subfield, {"b"});
+  ASSERT_EQ(filter->kind(), common::FilterKind::kMapSubscript);
+  auto* mapFilter = dynamic_cast<common::MapSubscriptFilter*>(filter.get());
+  ASSERT_TRUE(mapFilter);
+  ASSERT_TRUE(mapFilter->isStringKey());
+  ASSERT_EQ(mapFilter->stringKey(), "price");
+  auto* valueFilter = mapFilter->valueFilter();
+  ASSERT_TRUE(valueFilter);
+  ASSERT_TRUE(valueFilter->testInt64(9));
+  ASSERT_FALSE(valueFilter->testInt64(10));
+}
+
+TEST_F(ExprToSubfieldFilterTest, mapSubscriptEq) {
+  auto call = parseCallExpr(
+      "element_at(b, 'price') = 42",
+      ROW({{"b", MAP(VARCHAR(), BIGINT())}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+
+  ASSERT_TRUE(filter);
+  validateSubfield(subfield, {"b"});
+  ASSERT_EQ(filter->kind(), common::FilterKind::kMapSubscript);
+  auto* mapFilter = dynamic_cast<common::MapSubscriptFilter*>(filter.get());
+  ASSERT_TRUE(mapFilter);
+  ASSERT_TRUE(mapFilter->isStringKey());
+  ASSERT_EQ(mapFilter->stringKey(), "price");
+  auto* valueFilter = mapFilter->valueFilter();
+  ASSERT_TRUE(valueFilter);
+  ASSERT_TRUE(valueFilter->testInt64(42));
+  ASSERT_FALSE(valueFilter->testInt64(41));
+  ASSERT_FALSE(valueFilter->testInt64(43));
+}
+
+TEST_F(ExprToSubfieldFilterTest, mapSubscriptGt) {
+  auto call = parseCallExpr(
+      "element_at(b, 'score') > 5",
+      ROW({{"b", MAP(VARCHAR(), BIGINT())}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+
+  ASSERT_TRUE(filter);
+  validateSubfield(subfield, {"b"});
+  ASSERT_EQ(filter->kind(), common::FilterKind::kMapSubscript);
+  auto* mapFilter = dynamic_cast<common::MapSubscriptFilter*>(filter.get());
+  ASSERT_TRUE(mapFilter);
+  ASSERT_TRUE(mapFilter->isStringKey());
+  ASSERT_EQ(mapFilter->stringKey(), "score");
+  auto* valueFilter = mapFilter->valueFilter();
+  ASSERT_TRUE(valueFilter);
+  ASSERT_FALSE(valueFilter->testInt64(5));
+  ASSERT_TRUE(valueFilter->testInt64(6));
+}
+
+TEST_F(ExprToSubfieldFilterTest, mapSubscriptGte) {
+  auto call = parseCallExpr(
+      "element_at(b, 'k') >= 10",
+      ROW({{"b", MAP(VARCHAR(), BIGINT())}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+
+  ASSERT_TRUE(filter);
+  validateSubfield(subfield, {"b"});
+  ASSERT_EQ(filter->kind(), common::FilterKind::kMapSubscript);
+  auto* mapFilter = dynamic_cast<common::MapSubscriptFilter*>(filter.get());
+  ASSERT_TRUE(mapFilter);
+  auto* valueFilter = mapFilter->valueFilter();
+  ASSERT_TRUE(valueFilter);
+  ASSERT_FALSE(valueFilter->testInt64(9));
+  ASSERT_TRUE(valueFilter->testInt64(10));
+  ASSERT_TRUE(valueFilter->testInt64(11));
+}
+
+TEST_F(ExprToSubfieldFilterTest, mapSubscriptLte) {
+  auto call = parseCallExpr(
+      "element_at(b, 'k') <= 10",
+      ROW({{"b", MAP(VARCHAR(), BIGINT())}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+
+  ASSERT_TRUE(filter);
+  validateSubfield(subfield, {"b"});
+  ASSERT_EQ(filter->kind(), common::FilterKind::kMapSubscript);
+  auto* mapFilter = dynamic_cast<common::MapSubscriptFilter*>(filter.get());
+  ASSERT_TRUE(mapFilter);
+  auto* valueFilter = mapFilter->valueFilter();
+  ASSERT_TRUE(valueFilter);
+  ASSERT_TRUE(valueFilter->testInt64(10));
+  ASSERT_FALSE(valueFilter->testInt64(11));
+}
+
+TEST_F(ExprToSubfieldFilterTest, mapSubscriptNeq) {
+  auto call = parseCallExpr(
+      "element_at(b, 'k') <> 42",
+      ROW({{"b", MAP(VARCHAR(), BIGINT())}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+
+  ASSERT_TRUE(filter);
+  validateSubfield(subfield, {"b"});
+  ASSERT_EQ(filter->kind(), common::FilterKind::kMapSubscript);
+  auto* mapFilter = dynamic_cast<common::MapSubscriptFilter*>(filter.get());
+  ASSERT_TRUE(mapFilter);
+  auto* valueFilter = mapFilter->valueFilter();
+  ASSERT_TRUE(valueFilter);
+  ASSERT_TRUE(valueFilter->testInt64(41));
+  ASSERT_FALSE(valueFilter->testInt64(42));
+  ASSERT_TRUE(valueFilter->testInt64(43));
+}
+
+TEST_F(ExprToSubfieldFilterTest, mapSubscriptBetween) {
+  auto call = parseCallExpr(
+      "element_at(b, 'k') between 5 and 10",
+      ROW({{"b", MAP(VARCHAR(), BIGINT())}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+
+  ASSERT_TRUE(filter);
+  validateSubfield(subfield, {"b"});
+  ASSERT_EQ(filter->kind(), common::FilterKind::kMapSubscript);
+  auto* mapFilter = dynamic_cast<common::MapSubscriptFilter*>(filter.get());
+  ASSERT_TRUE(mapFilter);
+  ASSERT_TRUE(mapFilter->isStringKey());
+  ASSERT_EQ(mapFilter->stringKey(), "k");
+  auto* valueFilter = mapFilter->valueFilter();
+  ASSERT_TRUE(valueFilter);
+  ASSERT_FALSE(valueFilter->testInt64(4));
+  ASSERT_TRUE(valueFilter->testInt64(5));
+  ASSERT_TRUE(valueFilter->testInt64(10));
+  ASSERT_FALSE(valueFilter->testInt64(11));
+}
+
+TEST_F(ExprToSubfieldFilterTest, mapSubscriptIn) {
+  auto call = parseCallExpr(
+      "element_at(b, 'k') in (1, 2, 3)",
+      ROW({{"b", MAP(VARCHAR(), BIGINT())}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+
+  ASSERT_TRUE(filter);
+  validateSubfield(subfield, {"b"});
+  ASSERT_EQ(filter->kind(), common::FilterKind::kMapSubscript);
+  auto* mapFilter = dynamic_cast<common::MapSubscriptFilter*>(filter.get());
+  ASSERT_TRUE(mapFilter);
+  auto* valueFilter = mapFilter->valueFilter();
+  ASSERT_TRUE(valueFilter);
+  ASSERT_TRUE(valueFilter->testInt64(1));
+  ASSERT_TRUE(valueFilter->testInt64(2));
+  ASSERT_TRUE(valueFilter->testInt64(3));
+  ASSERT_FALSE(valueFilter->testInt64(4));
+}
+
+TEST_F(ExprToSubfieldFilterTest, mapSubscriptIntKey) {
+  auto call = parseCallExpr(
+      "element_at(b, 1) < 10",
+      ROW({{"b", MAP(BIGINT(), BIGINT())}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+
+  ASSERT_TRUE(filter);
+  validateSubfield(subfield, {"b"});
+  ASSERT_EQ(filter->kind(), common::FilterKind::kMapSubscript);
+  auto* mapFilter = dynamic_cast<common::MapSubscriptFilter*>(filter.get());
+  ASSERT_TRUE(mapFilter);
+  ASSERT_TRUE(mapFilter->isIntKey());
+  ASSERT_EQ(mapFilter->intKey(), 1);
+  auto* valueFilter = mapFilter->valueFilter();
+  ASSERT_TRUE(valueFilter);
+  ASSERT_TRUE(valueFilter->testInt64(9));
+  ASSERT_FALSE(valueFilter->testInt64(10));
+}
+
+TEST_F(ExprToSubfieldFilterTest, mapSubscriptIntKeyEq) {
+  auto call = parseCallExpr(
+      "element_at(b, 5) = 42",
+      ROW({{"b", MAP(BIGINT(), BIGINT())}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+
+  ASSERT_TRUE(filter);
+  validateSubfield(subfield, {"b"});
+  ASSERT_EQ(filter->kind(), common::FilterKind::kMapSubscript);
+  auto* mapFilter = dynamic_cast<common::MapSubscriptFilter*>(filter.get());
+  ASSERT_TRUE(mapFilter);
+  ASSERT_TRUE(mapFilter->isIntKey());
+  ASSERT_EQ(mapFilter->intKey(), 5);
+  auto* valueFilter = mapFilter->valueFilter();
+  ASSERT_TRUE(valueFilter);
+  ASSERT_TRUE(valueFilter->testInt64(42));
+  ASSERT_FALSE(valueFilter->testInt64(43));
+}
+
+// Map subscript with double value type
+TEST_F(ExprToSubfieldFilterTest, mapSubscriptDoubleValue) {
+  auto call = parseCallExpr(
+      "element_at(b, 'k') < 3.14",
+      ROW({{"b", MAP(VARCHAR(), DOUBLE())}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+
+  ASSERT_TRUE(filter);
+  validateSubfield(subfield, {"b"});
+  ASSERT_EQ(filter->kind(), common::FilterKind::kMapSubscript);
+  auto* mapFilter = dynamic_cast<common::MapSubscriptFilter*>(filter.get());
+  ASSERT_TRUE(mapFilter);
+  ASSERT_TRUE(mapFilter->isStringKey());
+  ASSERT_EQ(mapFilter->stringKey(), "k");
+  auto* valueFilter = mapFilter->valueFilter();
+  ASSERT_TRUE(valueFilter);
+  ASSERT_TRUE(valueFilter->testDouble(3.0));
+  ASSERT_FALSE(valueFilter->testDouble(3.14));
+}
+
+// Map subscript with VARCHAR value type
+TEST_F(ExprToSubfieldFilterTest, mapSubscriptStringValue) {
+  auto call = parseCallExpr(
+      "element_at(b, 'k') = 'hello'",
+      ROW({{"b", MAP(VARCHAR(), VARCHAR())}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+
+  ASSERT_TRUE(filter);
+  validateSubfield(subfield, {"b"});
+  ASSERT_EQ(filter->kind(), common::FilterKind::kMapSubscript);
+  auto* mapFilter = dynamic_cast<common::MapSubscriptFilter*>(filter.get());
+  ASSERT_TRUE(mapFilter);
+  ASSERT_TRUE(mapFilter->isStringKey());
+  ASSERT_EQ(mapFilter->stringKey(), "k");
+  auto* valueFilter = mapFilter->valueFilter();
+  ASSERT_TRUE(valueFilter);
+  ASSERT_TRUE(valueFilter->testBytes("hello", 5));
+  ASSERT_FALSE(valueFilter->testBytes("world", 5));
+}
+
+// Map subscript where key is a non-constant expression should not produce
+// a filter (we can only push down constant keys).
+TEST_F(ExprToSubfieldFilterTest, mapSubscriptNonConstantKey) {
+  auto call = parseCallExpr(
+      "element_at(b, a) < 10",
+      ROW({{"b", MAP(BIGINT(), BIGINT())}, {"a", BIGINT()}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+
+  ASSERT_FALSE(filter);
+}
+
+// ---------- Cast filter pushdown tests ----------
+
+TEST_F(ExprToSubfieldFilterTest, castIntToBigintLt) {
+  auto call = parseCallExpr(
+      "cast(a as bigint) < 10",
+      ROW({{"a", INTEGER()}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+
+  ASSERT_TRUE(filter);
+  validateSubfield(subfield, {"a"});
+  ASSERT_EQ(filter->kind(), common::FilterKind::kCast);
+}
+
+TEST_F(ExprToSubfieldFilterTest, castIntToBigintEq) {
+  auto call = parseCallExpr(
+      "cast(a as bigint) = 42",
+      ROW({{"a", INTEGER()}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+
+  ASSERT_TRUE(filter);
+  validateSubfield(subfield, {"a"});
+  ASSERT_EQ(filter->kind(), common::FilterKind::kCast);
+  // The Cast filter wraps an inner filter in the target type domain.
+  // Test that it correctly tests values in the source type domain.
+  ASSERT_TRUE(filter->testInt64(42));
+  ASSERT_FALSE(filter->testInt64(43));
+}
+
+TEST_F(ExprToSubfieldFilterTest, castIntToBigintGt) {
+  auto call = parseCallExpr(
+      "cast(a as bigint) > 5",
+      ROW({{"a", INTEGER()}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+
+  ASSERT_TRUE(filter);
+  validateSubfield(subfield, {"a"});
+  ASSERT_EQ(filter->kind(), common::FilterKind::kCast);
+  ASSERT_FALSE(filter->testInt64(5));
+  ASSERT_TRUE(filter->testInt64(6));
+}
+
+TEST_F(ExprToSubfieldFilterTest, castIntToBigintBetween) {
+  auto call = parseCallExpr(
+      "cast(a as bigint) between 5 and 10",
+      ROW({{"a", INTEGER()}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+
+  ASSERT_TRUE(filter);
+  validateSubfield(subfield, {"a"});
+  ASSERT_EQ(filter->kind(), common::FilterKind::kCast);
+  ASSERT_FALSE(filter->testInt64(4));
+  ASSERT_TRUE(filter->testInt64(5));
+  ASSERT_TRUE(filter->testInt64(10));
+  ASSERT_FALSE(filter->testInt64(11));
+}
+
+TEST_F(ExprToSubfieldFilterTest, castDoubleToBigintLt) {
+  auto call = parseCallExpr(
+      "cast(a as bigint) < 10",
+      ROW({{"a", DOUBLE()}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+
+  ASSERT_TRUE(filter);
+  validateSubfield(subfield, {"a"});
+  ASSERT_EQ(filter->kind(), common::FilterKind::kCast);
+}
+
+TEST_F(ExprToSubfieldFilterTest, castIntToDoubleLt) {
+  auto call = parseCallExpr(
+      "cast(a as double) < 10.5",
+      ROW({{"a", INTEGER()}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+
+  ASSERT_TRUE(filter);
+  validateSubfield(subfield, {"a"});
+  ASSERT_EQ(filter->kind(), common::FilterKind::kCast);
+}
+
+// Row group statistics test: Cast filter should support range tests
+// for row group pruning.
+TEST_F(ExprToSubfieldFilterTest, castIntToBigintRangeTest) {
+  auto call = parseCallExpr(
+      "cast(a as bigint) < 50",
+      ROW({{"a", INTEGER()}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+
+  ASSERT_TRUE(filter);
+  ASSERT_EQ(filter->kind(), common::FilterKind::kCast);
+  // Row group with range [1, 40] should pass (some values < 50)
+  ASSERT_TRUE(filter->testInt64Range(1, 40, false));
+  // Row group with range [50, 100] should not pass (no values < 50)
+  ASSERT_FALSE(filter->testInt64Range(50, 100, false));
+  // Row group with range [30, 60] should pass (some values < 50)
+  ASSERT_TRUE(filter->testInt64Range(30, 60, false));
+}
+
+// Cast on non-column expression should not produce a filter.
+TEST_F(ExprToSubfieldFilterTest, castNonColumnExpr) {
+  auto call = parseCallExpr(
+      "cast(a + b as bigint) < 10",
+      ROW({{"a", INTEGER()}, {"b", INTEGER()}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+
+  ASSERT_FALSE(filter);
+}
+
 } // namespace
 } // namespace bytedance::bolt::exec

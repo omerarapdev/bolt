@@ -754,12 +754,19 @@ core::TypedExprPtr extractFiltersFromRemainingFilter(
             exec::ExprToSubfieldFilterParser::getInstance()
                 ->leafCallToSubfieldFilter(*call, evaluator, negated)) {
       auto& [subfield, filter] = subfieldAndFilter.value();
-      if (auto it = filters.find(subfield); it != filters.end()) {
-        oldFilter = it->second.get();
-        filter = filter->mergeWith(oldFilter);
+      // MapSubscriptFilter is only suitable for row group pruning
+      // (MetadataFilter path), not for row-level SubfieldFilter extraction.
+      // Leave it in the remaining filter so MetadataFilter can handle it.
+      if (filter->kind() == common::FilterKind::kMapSubscript) {
+        // Fall through to return expr as remaining filter.
+      } else {
+        if (auto it = filters.find(subfield); it != filters.end()) {
+          oldFilter = it->second.get();
+          filter = filter->mergeWith(oldFilter);
+        }
+        filters.insert_or_assign(std::move(subfield), std::move(filter));
+        return nullptr;
       }
-      filters.insert_or_assign(std::move(subfield), std::move(filter));
-      return nullptr;
     }
   } catch (const BoltException&) {
     LOG(WARNING) << "Unexpected failure when extracting filter for: "
