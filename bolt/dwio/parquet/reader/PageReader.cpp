@@ -92,6 +92,11 @@ void PageReader::seekToPage(int64_t row, bool keepRepDefRawData) {
       default:
         break; // ignore INDEX page type and any other custom extensions
     }
+    // If page was filtered out by page index, skip past it.
+    if (pageSkippedByFilter_) {
+      updateRowInfoAfterPageSkipped();
+      continue;
+    }
     if (row == kRepDefOnly || row < rowOfPage_ + numRowsInPage_) {
       break;
     }
@@ -309,6 +314,7 @@ void PageReader::prepareDataPageV1(
       pageHeader.type == thrift::PageType::DATA_PAGE &&
       pageHeader.__isset.data_page_header);
   ++pageOrdinal_;
+  pageSkippedByFilter_ = false;
   numRepDefsInPage_ = pageHeader.data_page_header.num_values;
   setPageRowInfo(row == kRepDefOnly);
   if (row != kRepDefOnly && numRowsInPage_ != kRowsUnknown &&
@@ -319,6 +325,18 @@ void PageReader::prepareDataPageV1(
         bufferStart_,
         bufferEnd_);
 
+    return;
+  }
+
+  // Page index filter: skip decompression for non-matching pages.
+  int32_t dataPageIndex = pageOrdinal_ - 1;
+  if (row != kRepDefOnly && shouldSkipPageByIndex(dataPageIndex)) {
+    dwio::common::skipBytes(
+        pageHeader.compressed_page_size,
+        inputStream_.get(),
+        bufferStart_,
+        bufferEnd_);
+    pageSkippedByFilter_ = true;
     return;
   }
 
@@ -402,6 +420,7 @@ void PageReader::prepareDataPageV2(
     const bool keepRepDefRawData) {
   BOLT_CHECK(pageHeader.__isset.data_page_header_v2);
   ++pageOrdinal_;
+  pageSkippedByFilter_ = false;
 
   numRepDefsInPage_ = pageHeader.data_page_header_v2.num_values;
   setPageRowInfo(row == kRepDefOnly);
@@ -412,6 +431,18 @@ void PageReader::prepareDataPageV2(
         inputStream_.get(),
         bufferStart_,
         bufferEnd_);
+    return;
+  }
+
+  // Page index filter: skip decompression for non-matching pages.
+  int32_t dataPageIndex = pageOrdinal_ - 1;
+  if (row != kRepDefOnly && shouldSkipPageByIndex(dataPageIndex)) {
+    skipBytes(
+        pageHeader.compressed_page_size,
+        inputStream_.get(),
+        bufferStart_,
+        bufferEnd_);
+    pageSkippedByFilter_ = true;
     return;
   }
 

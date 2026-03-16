@@ -247,7 +247,24 @@ class PageReader {
     repDefMemoryLimit_ = memlimit;
   }
 
+  /// Sets the page skip bitmap. Pages with true entries will have their
+  /// data skipped (no decompression or decoding). The bitmap is indexed
+  /// by data page ordinal (0-based, excluding dictionary pages).
+  void setPageSkipBitmap(std::vector<bool> bitmap) {
+    pageSkipBitmap_ = std::move(bitmap);
+  }
+
  private:
+  /// Returns true if the given data page should be skipped based on the
+  /// page index filter bitmap. Only skips for top-level columns to avoid
+  /// breaking nested column readers that depend on rep/def processing.
+  bool shouldSkipPageByIndex(int32_t dataPageIndex) const {
+    return isTopLevel_ && !pageSkipBitmap_.empty() &&
+        dataPageIndex >= 0 &&
+        dataPageIndex < static_cast<int32_t>(pageSkipBitmap_.size()) &&
+        pageSkipBitmap_[dataPageIndex];
+  }
+
   // Indicates that we only want the repdefs for the next page. Used when
   // prereading repdefs with seekToPage.
   static constexpr int64_t kRepDefOnly = -1;
@@ -621,6 +638,14 @@ class PageReader {
   int32_t decodeRepDefPageCount_{10};
 
   dwio::common::RuntimeStatistics* statis_{nullptr};
+
+  /// Bitmap of pages to skip based on page index filtering.
+  /// Index corresponds to data page ordinal (0-based, excludes dictionary).
+  std::vector<bool> pageSkipBitmap_;
+
+  /// Set to true by prepareDataPageV1/V2 when a page is skipped by page
+  /// index filtering. Checked by seekToPage to continue past the page.
+  bool pageSkippedByFilter_{false};
 };
 
 FOLLY_ALWAYS_INLINE dwio::common::compression::CompressionOptions
