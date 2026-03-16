@@ -326,6 +326,10 @@ bool HiveConfig::isDictionaryFilterEnabled() const {
   return config_->get<bool>(kParquetDictionaryFilterEnabled, false);
 }
 
+bool HiveConfig::isPageIndexFilterEnabled() const {
+  return config_->get<bool>(kParquetPageIndexFilterEnabled, true);
+}
+
 int32_t HiveConfig::decodeRepDefPageCount() const {
   auto value = config_->get<int32_t>(kParquetDecodeRepDefPageCount, 10);
   return std::max(value, 1);

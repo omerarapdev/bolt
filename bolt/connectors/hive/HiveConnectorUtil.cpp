@@ -559,6 +559,9 @@ void configureRowReaderOptions(
   auto isDictionaryFilterEnabled = hiveConfig->isDictionaryFilterEnabled();
   rowReaderOptions.setEnableDictionaryFilter(isDictionaryFilterEnabled);
 
+  auto isPageIndexFilterEnabled = hiveConfig->isPageIndexFilterEnabled();
+  rowReaderOptions.setEnablePageIndexFilter(isPageIndexFilterEnabled);
+
   if (VLOG_IS_ON(1)) {
     VLOG(1) << "RowReaderOptions values:" << rowReaderOptions.toString();
   }

@@ -1272,7 +1272,8 @@ class ParquetRowReader::Impl {
         schemaHelper_,
         options_.isDictionaryFilterEnabled(),
         options_.getDecodeRepDefPageCount(),
-        options_.getParquetRepDefMemoryLimit());
+        options_.getParquetRepDefMemoryLimit(),
+        options_.isPageIndexFilterEnabled());
 
     if (auto selector = options_.getSelector()) {
       requestedType_ = selector->getSchema();

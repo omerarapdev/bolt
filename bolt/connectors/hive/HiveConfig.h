@@ -233,6 +233,13 @@ class HiveConfig {
   static constexpr const char* kParquetDictionaryFilterEnabled =
       "parquet.dictionary_filter.enabled";
 
+  /// Configuration flag to enable or disable Parquet page-level filtering
+  /// using ColumnIndex (per-page min/max statistics). When enabled (default),
+  /// the reader will skip data pages whose statistics indicate they cannot
+  /// match query filters, avoiding decompression and decoding.
+  static constexpr const char* kParquetPageIndexFilterEnabled =
+      "parquet.page_index_filter.enabled";
+
   static constexpr const char* kParquetDecodeRepDefPageCount =
       "parquet_decode_repdef_page_count";
 
@@ -318,6 +325,8 @@ class HiveConfig {
   /// @param session The configuration object to check
   /// @return true if dictionary filtering should be used, false otherwise
   bool isDictionaryFilterEnabled() const;
+
+  bool isPageIndexFilterEnabled() const;
 
   // For array/map types, if all decoded reps/defs levels of a single column
   // chunk cannot fit in memory, they need to be decoded in every N pages This

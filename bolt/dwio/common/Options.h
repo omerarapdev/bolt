@@ -162,6 +162,10 @@ class RowReaderOptions {
   /// selective queries. Defaults to true.
   bool enableDictionaryFilter_ = false;
 
+  /// Page-level filtering using ColumnIndex per-page min/max statistics.
+  /// When enabled, skips decompression/decoding of non-matching data pages.
+  bool enablePageIndexFilter_ = true;
+
   int32_t decodeRepDefPageCount_{10};
   int32_t parquetRepDefMemoryLimit_{16UL << 20};
   bool useColumnNamesForColumnMapping_{false};
@@ -448,6 +452,16 @@ class RowReaderOptions {
     return enableDictionaryFilter_;
   }
 
+  /// Sets whether page index filtering should be enabled.
+  void setEnablePageIndexFilter(bool enable) {
+    enablePageIndexFilter_ = enable;
+  }
+
+  /// Returns whether page index filtering is enabled.
+  bool isPageIndexFilterEnabled() const {
+    return enablePageIndexFilter_;
+  }
+
   void setDecodeRepDefPageCount(int32_t pageCount) {
     decodeRepDefPageCount_ = pageCount;
   }
@@ -516,7 +530,8 @@ class RowReaderOptions {
        << ", ";
     ss << "fileName_=" << fileName_ << ", ";
     ss << "fileId_=" << fileId_ << ", ";
-    ss << "enableDictionaryFilter_=" << enableDictionaryFilter_;
+    ss << "enableDictionaryFilter_=" << enableDictionaryFilter_ << ", ";
+    ss << "enablePageIndexFilter_=" << enablePageIndexFilter_ << ", ";
     ss << "decodeRepDefPageCount_=" << decodeRepDefPageCount_;
     ss << "parquetRepDefMemoryLimit_=" << parquetRepDefMemoryLimit_ << ", ";
     ss << "useColumnNamesForColumnMapping_="
