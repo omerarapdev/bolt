@@ -760,7 +760,16 @@ core::TypedExprPtr extractFiltersFromRemainingFilter(
       // MapSubscriptFilter is only suitable for row group pruning
       // (MetadataFilter path), not for row-level SubfieldFilter extraction.
       // Leave it in the remaining filter so MetadataFilter can handle it.
+      //
+      // LIKE and starts_with expressions are converted to BytesRange for
+      // row group pruning via MetadataFilter. They must NOT be extracted
+      // as SubfieldFilters because merging BytesRange with an existing
+      // Like filter on the same column is not supported and would crash.
       if (filter->kind() == common::FilterKind::kMapSubscript) {
+        // Fall through to return expr as remaining filter.
+      } else if (
+          call->name() == "like" || call->name() == "starts_with" ||
+          call->name() == "startswith") {
         // Fall through to return expr as remaining filter.
       } else {
         if (auto it = filters.find(subfield); it != filters.end()) {

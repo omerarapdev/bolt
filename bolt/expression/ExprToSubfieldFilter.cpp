@@ -558,6 +558,76 @@ const core::CallTypedExpr* asMapSubscriptCall(const core::ITypedExpr* expr) {
   return call;
 }
 
+/// Extract the literal prefix from a LIKE pattern.
+/// Returns the prefix if the pattern is "prefix%" (no wildcards before %).
+/// Returns empty string if the pattern is not a simple prefix pattern.
+std::string extractLikePrefix(const std::string& pattern) {
+  if (pattern.empty() || pattern.back() != '%') {
+    return {};
+  }
+  std::string prefix;
+  bool escaped = false;
+  for (size_t i = 0; i < pattern.size() - 1; ++i) {
+    if (escaped) {
+      prefix += pattern[i];
+      escaped = false;
+      continue;
+    }
+    if (pattern[i] == '\\') {
+      escaped = true;
+      continue;
+    }
+    if (pattern[i] == '%' || pattern[i] == '_') {
+      return {};
+    }
+    prefix += pattern[i];
+  }
+  return prefix;
+}
+
+/// Compute the exclusive upper bound of a prefix for BytesRange
+/// construction. Returns empty string if unbounded (all bytes are 0xFF).
+std::string computePrefixUpperBound(const std::string& prefix) {
+  std::string upper = prefix;
+  while (!upper.empty()) {
+    auto lastByte = static_cast<unsigned char>(upper.back());
+    if (lastByte < 0xFF) {
+      upper.back() = static_cast<char>(lastByte + 1);
+      return upper;
+    }
+    upper.pop_back();
+  }
+  return {};
+}
+
+/// Create a BytesRange filter from a prefix string for row group pruning.
+/// The range is [prefix, upperBound) where upperBound is the prefix with
+/// the last byte incremented.
+std::unique_ptr<common::Filter> makeBytesRangeFromPrefix(
+    const std::string& prefix) {
+  auto upperBound = computePrefixUpperBound(prefix);
+  if (!upperBound.empty()) {
+    return std::make_unique<common::BytesRange>(
+        prefix,
+        /*lowerUnbounded=*/false,
+        /*lowerExclusive=*/false,
+        std::move(upperBound),
+        /*upperUnbounded=*/false,
+        /*upperExclusive=*/true,
+        /*nullAllowed=*/false);
+  } else {
+    // Prefix is all 0xFF bytes: match everything >= prefix.
+    return std::make_unique<common::BytesRange>(
+        prefix,
+        /*lowerUnbounded=*/false,
+        /*lowerExclusive=*/false,
+        /*upper=*/std::string{},
+        /*upperUnbounded=*/true,
+        /*upperExclusive=*/false,
+        /*nullAllowed=*/false);
+  }
+}
+
 } // namespace
 
 std::optional<std::pair<common::Subfield, std::unique_ptr<common::Filter>>>
@@ -642,6 +712,41 @@ PrestoExprToSubfieldFilterParser::leafCallToSubfieldFilter(
         call.inputs()[1], call.inputs()[2], evaluator, negated);
   } else if (call.name() == "in") {
     valueFilter = makeInFilter(call.inputs()[1], evaluator, negated);
+  } else if (call.name() == "like") {
+    // Only handle non-negated prefix LIKE patterns for row group pruning.
+    // 3-arg LIKE with custom ESCAPE is not supported.
+    if (negated || call.inputs().size() != 2) {
+      return std::nullopt;
+    }
+    auto patternConst = toConstant(call.inputs()[1], evaluator);
+    if (!patternConst || patternConst->typeKind() != TypeKind::VARCHAR) {
+      return std::nullopt;
+    }
+    auto patternStr =
+        std::string(singleValue<StringView>(patternConst));
+    auto prefix = extractLikePrefix(patternStr);
+    if (prefix.empty()) {
+      return std::nullopt;
+    }
+    valueFilter = makeBytesRangeFromPrefix(prefix);
+  } else if (
+      call.name() == "starts_with" || call.name() == "startswith") {
+    if (negated) {
+      return std::nullopt;
+    }
+    if (call.inputs().size() < 2) {
+      return std::nullopt;
+    }
+    auto prefixConst = toConstant(call.inputs()[1], evaluator);
+    if (!prefixConst || prefixConst->typeKind() != TypeKind::VARCHAR) {
+      return std::nullopt;
+    }
+    auto prefix =
+        std::string(singleValue<StringView>(prefixConst));
+    if (prefix.empty()) {
+      return std::nullopt;
+    }
+    valueFilter = makeBytesRangeFromPrefix(prefix);
   } else {
     return std::nullopt;
   }
