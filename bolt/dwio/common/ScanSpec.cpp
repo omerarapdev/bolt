@@ -481,6 +481,11 @@ bool testFilter(
       auto* stringStats =
           dynamic_cast<dwio::common::StringColumnStatistics*>(stats);
       if (filter->kind() == common::FilterKind::kBytesLike) {
+        // For LIKE filters, test both min/max statistics (prefix pruning)
+        // and bloom filters. If either rejects, the row group is pruned.
+        if (!testStringFilter(filter, stringStats, mayHaveNull)) {
+          return false;
+        }
         return testBloomFilter(filter, stringStats);
       } else {
         return testStringFilter(filter, stringStats, mayHaveNull);
