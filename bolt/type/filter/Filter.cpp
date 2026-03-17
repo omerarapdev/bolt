@@ -2043,6 +2043,102 @@ bool Like::testBloomFilter(
   return true;
 }
 
+bool Like::computePrefixInfo(
+    const std::string& pattern,
+    std::string& outPrefix,
+    std::string& outUpperBound) {
+  outPrefix.clear();
+  outUpperBound.clear();
+
+  if (pattern.empty() || pattern.back() != '%') {
+    return false;
+  }
+
+  // Check that there are no unescaped wildcards before the trailing '%'.
+  bool escaped = false;
+  for (size_t i = 0; i < pattern.size() - 1; ++i) {
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (pattern[i] == '\\') {
+      escaped = true;
+      continue;
+    }
+    if (pattern[i] == '%' || pattern[i] == '_') {
+      return false;
+    }
+  }
+
+  // Extract the literal prefix, resolving escape sequences.
+  escaped = false;
+  for (size_t i = 0; i < pattern.size() - 1; ++i) {
+    if (escaped) {
+      outPrefix += pattern[i];
+      escaped = false;
+      continue;
+    }
+    if (pattern[i] == '\\') {
+      escaped = true;
+      continue;
+    }
+    outPrefix += pattern[i];
+  }
+
+  if (outPrefix.empty()) {
+    // Pattern is just "%", matches everything — no useful prefix.
+    return false;
+  }
+
+  // Compute the exclusive upper bound by incrementing the last byte.
+  outUpperBound = outPrefix;
+  while (!outUpperBound.empty()) {
+    auto lastByte = static_cast<unsigned char>(outUpperBound.back());
+    if (lastByte < 0xFF) {
+      outUpperBound.back() = static_cast<char>(lastByte + 1);
+      return true;
+    }
+    outUpperBound.pop_back();
+  }
+
+  // All bytes are 0xFF — upper bound is unbounded.
+  // outUpperBound is left empty to signal this.
+  return true;
+}
+
+bool Like::testBytesRange(
+    std::optional<std::string_view> min,
+    std::optional<std::string_view> max,
+    bool hasNull) const {
+  if (hasNull && nullAllowed_) {
+    return true;
+  }
+
+  if (!isPrefixPattern_) {
+    // Cannot prune non-prefix patterns using min/max statistics.
+    return true;
+  }
+
+  // For prefix patterns, check if [min, max] overlaps with
+  // [prefix_, upperBound_). If not, the row group can be pruned.
+
+  // If max < prefix_, all values are below the prefix range.
+  if (max.has_value()) {
+    if (max->compare(std::string_view(prefix_)) < 0) {
+      return false;
+    }
+  }
+
+  // If min >= upperBound_ (exclusive), all values are above the prefix range.
+  if (min.has_value() && !upperBound_.empty()) {
+    if (min->compare(std::string_view(upperBound_)) >= 0) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 std::unique_ptr<Filter> IsNull::mergeWith(const Filter* other) const {
   BOLT_CHECK(other->isDeterministic());
 

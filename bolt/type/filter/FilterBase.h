@@ -2142,17 +2142,23 @@ class MultiRange final : public Filter {
 
 class Like final : public Filter {
  public:
-  /// @param value value that pass the filter.
+  /// @param value LIKE pattern string (e.g., "abc%").
   /// @param nullAllowed Null value are passing the filter if true.
   Like(const std::string& value, bool nullAllowed)
-      : Filter(true, nullAllowed, FilterKind::kBytesLike) {
+      : Filter(true, nullAllowed, FilterKind::kBytesLike),
+        pattern_(value) {
     value_ = ITokenExtractor::splitToStringVector(value.c_str(), value.size());
     BOLT_CHECK(value_.size() > 0, "value must not be empty");
+    isPrefixPattern_ = computePrefixInfo(pattern_, prefix_, upperBound_);
   }
 
   Like(const Like& other, bool nullAllowed)
       : Filter(true, nullAllowed, FilterKind::kBytesLike),
-        value_(other.value_) {}
+        value_(other.value_),
+        pattern_(other.pattern_),
+        prefix_(other.prefix_),
+        upperBound_(other.upperBound_),
+        isPrefixPattern_(other.isPrefixPattern_) {}
 
   std::unique_ptr<Filter> clone(
       std::optional<bool> nullAllowed = std::nullopt) const final {
@@ -2168,8 +2174,33 @@ class Like final : public Filter {
           std::unique_ptr<struct NgramTokenExtractor>,
           std::unique_ptr<NGramBloomFilter>>>& token_bloom_filters) const final;
 
+  /// Tests whether a row group with the given string min/max statistics
+  /// could contain values matching this LIKE pattern. For prefix patterns
+  /// (e.g., "abc%"), this checks range overlap. For non-prefix patterns,
+  /// returns true (cannot prune with min/max alone).
+  bool testBytesRange(
+      std::optional<std::string_view> min,
+      std::optional<std::string_view> max,
+      bool hasNull) const final;
+
   const std::vector<std::string>& value() const {
     return value_;
+  }
+
+  /// Returns the original LIKE pattern.
+  const std::string& pattern() const {
+    return pattern_;
+  }
+
+  /// Returns true if the LIKE pattern is a simple prefix pattern (e.g.,
+  /// "abc%") that can be used for min/max statistics pruning.
+  bool isPrefixPattern() const {
+    return isPrefixPattern_;
+  }
+
+  /// Returns the literal prefix for prefix patterns.
+  const std::string& prefix() const {
+    return prefix_;
   }
 
   folly::dynamic serialize() const {
@@ -2181,7 +2212,21 @@ class Like final : public Filter {
   }
 
  private:
+  /// Analyzes a LIKE pattern to determine if it is a prefix pattern.
+  /// A prefix pattern has the form "literal_prefix%" with no unescaped
+  /// wildcards (% or _) before the trailing %. If so, sets outPrefix to
+  /// the literal prefix and outUpperBound to the exclusive upper bound
+  /// (prefix with last byte incremented). Returns true if prefix pattern.
+  static bool computePrefixInfo(
+      const std::string& pattern,
+      std::string& outPrefix,
+      std::string& outUpperBound);
+
   std::vector<std::string> value_;
+  std::string pattern_;
+  std::string prefix_;
+  std::string upperBound_;
+  bool isPrefixPattern_{false};
 };
 
 } // namespace bytedance::bolt::common
