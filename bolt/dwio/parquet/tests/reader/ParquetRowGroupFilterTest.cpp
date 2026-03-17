@@ -469,3 +469,218 @@ TEST_F(ParquetRowGroupFilterTest, ComplexFilter) {
         }
       });
 }
+
+// ============================================================================
+// LIKE / starts_with row group pruning integration tests.
+//
+// Write 3 row groups with distinct string value ranges, then query with
+// LIKE prefix patterns and starts_with to verify row group pruning.
+// ============================================================================
+
+/// Helper to write a Parquet file with per-row-group string data.
+/// Each RowVectorPtr becomes its own row group.
+static void writeParquetRowGroups(
+    const std::string& path,
+    const std::vector<RowVectorPtr>& rowGroups,
+    memory::MemoryPool* pool) {
+  auto writeFile = std::make_unique<LocalWriteFile>(path, true, false);
+  auto sink = std::make_unique<WriteFileSink>(std::move(writeFile), path);
+
+  bytedance::bolt::parquet::WriterOptions options;
+  options.memoryPool = pool;
+  // Flush each row vector into its own row group.
+  options.flushPolicyFactory = [&]() {
+    return std::make_unique<bytedance::bolt::parquet::DefaultFlushPolicy>(
+        1, 128 * 1024 * 1024);
+  };
+
+  auto writer = std::make_unique<bytedance::bolt::parquet::Writer>(
+      std::move(sink), options, asRowType(rowGroups[0]->type()));
+
+  for (const auto& rg : rowGroups) {
+    writer->write(rg);
+    writer->flush();
+  }
+  writer->close();
+}
+
+// Helper to make a flat string vector from a prefix + index format.
+// Stores strings in 'storage' to ensure StringView lifetime.
+static FlatVectorPtr<StringView> makeStringVector(
+    int count,
+    const std::string& prefix,
+    memory::MemoryPool* pool,
+    std::vector<std::string>& storage) {
+  auto vector = BaseVector::create<FlatVector<StringView>>(
+      VARCHAR(), count, pool);
+  for (int i = 0; i < count; ++i) {
+    storage.push_back(fmt::format("{}{}", prefix, i));
+    vector->set(i, StringView(storage.back()));
+  }
+  return vector;
+}
+
+// Test: LIKE 'bbb%' prunes row groups with strings outside [bbb, bbc).
+TEST_F(ParquetRowGroupFilterTest, LikePrefixPrunesRowGroups) {
+  auto rowType = ROW({"s"}, {VARCHAR()});
+  constexpr int kRowsPerGroup = 10;
+  std::vector<std::string> storage;
+
+  // Row group 0: strings "aaa0".."aaa9" (max < "bbb", should be pruned)
+  auto rg0 = makeRowVector(
+      {"s"}, {makeStringVector(kRowsPerGroup, "aaa", pool(), storage)});
+
+  // Row group 1: strings "bbb0".."bbb9" (overlap with [bbb, bbc), kept)
+  auto rg1 = makeRowVector(
+      {"s"}, {makeStringVector(kRowsPerGroup, "bbb", pool(), storage)});
+
+  // Row group 2: strings "ccc0".."ccc9" (min >= "bbc", should be pruned)
+  auto rg2 = makeRowVector(
+      {"s"}, {makeStringVector(kRowsPerGroup, "ccc", pool(), storage)});
+
+  auto filePath = TempFilePath::create();
+  writeParquetRowGroups(
+      filePath->path, {rg0, rg1, rg2}, rootPool_.get());
+
+  auto plan = PlanBuilder()
+                  .startTableScan()
+                  .outputType(rowType)
+                  .remainingFilter("s like 'bbb%'")
+                  .isFilterPushdownEnabled(true)
+                  .dataColumns(rowType)
+                  .endTableScan()
+                  .planNode();
+  auto split = makeHiveConnectorSplits(
+      filePath->path, 1, dwio::common::FileFormat::PARQUET)[0];
+  auto result =
+      AssertQueryBuilder(plan).split(split).copyResults(pool());
+
+  // Only row group 1 should survive pruning → 10 rows matching "bbb*"
+  ASSERT_EQ(result->size(), kRowsPerGroup);
+}
+
+// Test: starts_with(s, 'bbb') produces the same pruning as LIKE 'bbb%'.
+TEST_F(ParquetRowGroupFilterTest, StartsWithPrunesRowGroups) {
+  auto rowType = ROW({"s"}, {VARCHAR()});
+  constexpr int kRowsPerGroup = 10;
+  std::vector<std::string> storage;
+
+  auto rg0 = makeRowVector(
+      {"s"}, {makeStringVector(kRowsPerGroup, "aaa", pool(), storage)});
+  auto rg1 = makeRowVector(
+      {"s"}, {makeStringVector(kRowsPerGroup, "bbb", pool(), storage)});
+  auto rg2 = makeRowVector(
+      {"s"}, {makeStringVector(kRowsPerGroup, "ccc", pool(), storage)});
+
+  auto filePath = TempFilePath::create();
+  writeParquetRowGroups(
+      filePath->path, {rg0, rg1, rg2}, rootPool_.get());
+
+  auto plan = PlanBuilder()
+                  .startTableScan()
+                  .outputType(rowType)
+                  .remainingFilter("startswith(s, 'bbb')")
+                  .isFilterPushdownEnabled(true)
+                  .dataColumns(rowType)
+                  .endTableScan()
+                  .planNode();
+  auto split = makeHiveConnectorSplits(
+      filePath->path, 1, dwio::common::FileFormat::PARQUET)[0];
+  auto result =
+      AssertQueryBuilder(plan).split(split).copyResults(pool());
+
+  ASSERT_EQ(result->size(), kRowsPerGroup);
+}
+
+// Test: Non-prefix LIKE '%bbb%' cannot prune row groups — all rows returned.
+TEST_F(ParquetRowGroupFilterTest, LikeNonPrefixNoPruning) {
+  auto rowType = ROW({"s"}, {VARCHAR()});
+  constexpr int kRowsPerGroup = 10;
+  std::vector<std::string> storage;
+
+  auto rg0 = makeRowVector(
+      {"s"}, {makeStringVector(kRowsPerGroup, "aaa", pool(), storage)});
+  auto rg1 = makeRowVector(
+      {"s"}, {makeStringVector(kRowsPerGroup, "xbbbx", pool(), storage)});
+
+  auto filePath = TempFilePath::create();
+  writeParquetRowGroups(
+      filePath->path, {rg0, rg1}, rootPool_.get());
+
+  auto plan = PlanBuilder()
+                  .startTableScan()
+                  .outputType(rowType)
+                  .remainingFilter("s like '%bbb%'")
+                  .isFilterPushdownEnabled(true)
+                  .dataColumns(rowType)
+                  .endTableScan()
+                  .planNode();
+  auto split = makeHiveConnectorSplits(
+      filePath->path, 1, dwio::common::FileFormat::PARQUET)[0];
+  auto result =
+      AssertQueryBuilder(plan).split(split).copyResults(pool());
+
+  // Non-prefix LIKE cannot prune, but row-level evaluation still applies.
+  // rg0 values are "aaa0".."aaa9" → no "bbb" substring → 0 rows.
+  // rg1 values are "xbbbx0".."xbbbx9" → all contain "bbb" → 10 rows.
+  ASSERT_EQ(result->size(), kRowsPerGroup);
+}
+
+// Test: LIKE 'bbb%' with correct results (not just count).
+TEST_F(ParquetRowGroupFilterTest, LikePrefixCorrectResults) {
+  auto rowType = ROW({"s", "v"}, {VARCHAR(), INTEGER()});
+  constexpr int kRowsPerGroup = 5;
+  std::vector<std::string> storage;
+
+  // Row group 0: s="aaa0".."aaa4", v=0..4
+  auto rg0 = makeRowVector(
+      {"s", "v"},
+      {makeStringVector(kRowsPerGroup, "aaa", pool(), storage),
+       makeFlatVector<int32_t>(
+           kRowsPerGroup,
+           [](auto i) { return static_cast<int32_t>(i); })});
+
+  // Row group 1: s="bbb0".."bbb4", v=10..14
+  auto rg1 = makeRowVector(
+      {"s", "v"},
+      {makeStringVector(kRowsPerGroup, "bbb", pool(), storage),
+       makeFlatVector<int32_t>(
+           kRowsPerGroup,
+           [](auto i) { return static_cast<int32_t>(i + 10); })});
+
+  // Row group 2: s="ccc0".."ccc4", v=20..24
+  auto rg2 = makeRowVector(
+      {"s", "v"},
+      {makeStringVector(kRowsPerGroup, "ccc", pool(), storage),
+       makeFlatVector<int32_t>(
+           kRowsPerGroup,
+           [](auto i) { return static_cast<int32_t>(i + 20); })});
+
+  auto filePath = TempFilePath::create();
+  writeParquetRowGroups(
+      filePath->path, {rg0, rg1, rg2}, rootPool_.get());
+
+  auto plan = PlanBuilder()
+                  .startTableScan()
+                  .outputType(rowType)
+                  .remainingFilter("s like 'bbb%'")
+                  .isFilterPushdownEnabled(true)
+                  .dataColumns(rowType)
+                  .endTableScan()
+                  .planNode();
+  auto split = makeHiveConnectorSplits(
+      filePath->path, 1, dwio::common::FileFormat::PARQUET)[0];
+  auto result =
+      AssertQueryBuilder(plan).split(split).copyResults(pool());
+
+  ASSERT_EQ(result->size(), kRowsPerGroup);
+
+  // Verify the result values come from row group 1: v = 10..14
+  auto* values = result->childAt(1)->asFlatVector<int32_t>();
+  std::vector<int32_t> actual;
+  for (int i = 0; i < result->size(); ++i) {
+    actual.push_back(values->valueAt(i));
+  }
+  std::sort(actual.begin(), actual.end());
+  EXPECT_EQ(actual, (std::vector<int32_t>{10, 11, 12, 13, 14}));
+}

@@ -226,9 +226,39 @@ TEST_F(ExprToSubfieldFilterTest, isNull) {
 }
 
 TEST_F(ExprToSubfieldFilterTest, like) {
+  // Prefix LIKE pattern: should produce a BytesRange filter.
   auto call = parseCallExpr("a like 'foo%'", ROW({{"a", VARCHAR()}}));
   auto [subfield, filter] = leafCallToSubfieldFilter(call);
 
+  ASSERT_TRUE(filter);
+  auto* bytesRange = dynamic_cast<common::BytesRange*>(filter.get());
+  ASSERT_NE(bytesRange, nullptr);
+  EXPECT_FALSE(bytesRange->isLowerUnbounded());
+  EXPECT_FALSE(bytesRange->lowerExclusive());
+  EXPECT_EQ(bytesRange->lower(), "foo");
+  EXPECT_FALSE(bytesRange->isUpperUnbounded());
+  EXPECT_TRUE(bytesRange->upperExclusive());
+  EXPECT_EQ(bytesRange->upper(), "fop"); // 'o' + 1 = 'p'
+}
+
+TEST_F(ExprToSubfieldFilterTest, likeNonPrefix) {
+  // Non-prefix LIKE pattern: should NOT produce a filter.
+  auto call = parseCallExpr("a like '%foo%'", ROW({{"a", VARCHAR()}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+  ASSERT_FALSE(filter);
+}
+
+TEST_F(ExprToSubfieldFilterTest, likeWithUnderscore) {
+  // Pattern with underscore wildcard: should NOT produce a filter.
+  auto call = parseCallExpr("a like '_foo%'", ROW({{"a", VARCHAR()}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
+  ASSERT_FALSE(filter);
+}
+
+TEST_F(ExprToSubfieldFilterTest, likeExactMatch) {
+  // Exact match (no %): should NOT produce a filter.
+  auto call = parseCallExpr("a like 'foo'", ROW({{"a", VARCHAR()}}));
+  auto [subfield, filter] = leafCallToSubfieldFilter(call);
   ASSERT_FALSE(filter);
 }
 

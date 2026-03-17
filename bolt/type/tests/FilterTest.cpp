@@ -2057,5 +2057,240 @@ TEST(FilterTest, timestampRange) {
       Timestamp(5, 123000000), Timestamp(30, 123000000), true));
 }
 
+TEST(FilterTest, likeComputePrefixInfo) {
+  // "abc%" -> prefix="abc", upperBound="abd"
+  {
+    auto like = std::make_unique<common::Like>("abc%", false);
+    EXPECT_TRUE(like->isPrefixPattern());
+    EXPECT_EQ("abc", like->prefix());
+  }
+
+  // "%" -> matches everything. The Like constructor rejects "%" because
+  // token extraction produces empty results.
+  {
+    EXPECT_THROW(
+        std::make_unique<common::Like>("%", false), BoltRuntimeError);
+  }
+
+  // "%abc%" -> wildcard before prefix, not a prefix pattern
+  {
+    auto like = std::make_unique<common::Like>("%abc%", false);
+    EXPECT_FALSE(like->isPrefixPattern());
+  }
+
+  // "_abc%" -> underscore wildcard, not a prefix pattern
+  {
+    auto like = std::make_unique<common::Like>("_abc%", false);
+    EXPECT_FALSE(like->isPrefixPattern());
+  }
+
+  // "abc" -> no trailing %, not a prefix pattern
+  {
+    auto like = std::make_unique<common::Like>("abc", false);
+    EXPECT_FALSE(like->isPrefixPattern());
+  }
+
+  // "a_b%" -> underscore in middle, not a prefix pattern
+  {
+    auto like = std::make_unique<common::Like>("a_b%", false);
+    EXPECT_FALSE(like->isPrefixPattern());
+  }
+
+  // "a%b%" -> percent in middle, not a prefix pattern
+  {
+    auto like = std::make_unique<common::Like>("a%b%", false);
+    EXPECT_FALSE(like->isPrefixPattern());
+  }
+
+  // Escaped wildcard: "a\_b%" -> prefix="a_b", is prefix pattern
+  {
+    auto like = std::make_unique<common::Like>("a\\_b%", false);
+    EXPECT_TRUE(like->isPrefixPattern());
+    EXPECT_EQ("a_b", like->prefix());
+  }
+
+  // Escaped percent: "a\%b%" -> prefix="a%b", is prefix pattern
+  {
+    auto like = std::make_unique<common::Like>("a\\%b%", false);
+    EXPECT_TRUE(like->isPrefixPattern());
+    EXPECT_EQ("a%b", like->prefix());
+  }
+
+  // Single char prefix: "x%" -> prefix="x"
+  {
+    auto like = std::make_unique<common::Like>("x%", false);
+    EXPECT_TRUE(like->isPrefixPattern());
+    EXPECT_EQ("x", like->prefix());
+  }
+}
+
+TEST(FilterTest, likeTestBytesRangePrefixPattern) {
+  // Pattern "abc%" -> matches strings starting with "abc"
+  // Range is [prefix_="abc", upperBound_="abd")
+  auto like = std::make_unique<common::Like>("abc%", false);
+  ASSERT_TRUE(like->isPrefixPattern());
+
+  // Row group [min="abc", max="abczzz"] — overlap with [abc, abd)
+  EXPECT_TRUE(like->testBytesRange("abc", "abczzz", false));
+
+  // Row group [min="abc", max="abc"] — exact prefix match
+  EXPECT_TRUE(like->testBytesRange("abc", "abc", false));
+
+  // Row group [min="abca", max="abcz"] — fully within [abc, abd)
+  EXPECT_TRUE(like->testBytesRange("abca", "abcz", false));
+
+  // Row group [min="ab", max="abcdef"] — overlap (max >= "abc")
+  EXPECT_TRUE(like->testBytesRange("ab", "abcdef", false));
+
+  // Row group [min="a", max="z"] — overlap (spans the range)
+  EXPECT_TRUE(like->testBytesRange("a", "z", false));
+
+  // Row group [min="aaa", max="abb"] — max < "abc", no overlap
+  EXPECT_FALSE(like->testBytesRange("aaa", "abb", false));
+
+  // Row group [min="abd", max="xyz"] — min >= "abd" = upperBound, no overlap
+  EXPECT_FALSE(like->testBytesRange("abd", "xyz", false));
+
+  // Row group [min="ade", max="bbb"] — min >= "abd", no overlap
+  EXPECT_FALSE(like->testBytesRange("ade", "bbb", false));
+
+  // Row group [min="aaa", max="aab"] — max < "abc", no overlap
+  EXPECT_FALSE(like->testBytesRange("aaa", "aab", false));
+
+  // Row group [min="xyz", max="zzz"] — far above, no overlap
+  EXPECT_FALSE(like->testBytesRange("xyz", "zzz", false));
+
+  // Row group [min="000", max="111"] — far below, no overlap
+  EXPECT_FALSE(like->testBytesRange("000", "111", false));
+
+  // Absent statistics: min unknown, max known and overlapping
+  EXPECT_TRUE(like->testBytesRange(std::nullopt, "abcdef", false));
+  // Absent statistics: min known, max unknown
+  EXPECT_TRUE(like->testBytesRange("abc", std::nullopt, false));
+  // Absent statistics: both unknown
+  EXPECT_TRUE(like->testBytesRange(std::nullopt, std::nullopt, false));
+  // Absent statistics: max known but below range
+  EXPECT_FALSE(like->testBytesRange(std::nullopt, "abb", false));
+  // Absent statistics: min known and above range
+  EXPECT_FALSE(like->testBytesRange("abd", std::nullopt, false));
+}
+
+TEST(FilterTest, likeTestBytesRangeNonPrefixPattern) {
+  // Non-prefix patterns cannot be pruned by min/max → always return true.
+  {
+    auto like = std::make_unique<common::Like>("%abc%", false);
+    ASSERT_FALSE(like->isPrefixPattern());
+    EXPECT_TRUE(like->testBytesRange("zzz", "zzz", false));
+    EXPECT_TRUE(like->testBytesRange("aaa", "bbb", false));
+    EXPECT_TRUE(like->testBytesRange(std::nullopt, std::nullopt, false));
+  }
+
+  // Underscore wildcard: not a prefix pattern
+  {
+    auto like = std::make_unique<common::Like>("_abc%", false);
+    ASSERT_FALSE(like->isPrefixPattern());
+    EXPECT_TRUE(like->testBytesRange("zzz", "zzz", false));
+  }
+
+  // Exact match pattern (no trailing %): not a prefix pattern
+  {
+    auto like = std::make_unique<common::Like>("abc", false);
+    ASSERT_FALSE(like->isPrefixPattern());
+    EXPECT_TRUE(like->testBytesRange("zzz", "zzz", false));
+  }
+}
+
+TEST(FilterTest, likeTestBytesRangeNullHandling) {
+  // Pattern "abc%" with nullAllowed=true
+  auto likeNullAllowed = std::make_unique<common::Like>("abc%", true);
+  ASSERT_TRUE(likeNullAllowed->isPrefixPattern());
+
+  // hasNull=true + nullAllowed=true → always true (can't prune)
+  EXPECT_TRUE(likeNullAllowed->testBytesRange("xyz", "zzz", true));
+  EXPECT_TRUE(likeNullAllowed->testBytesRange("aaa", "aab", true));
+
+  // hasNull=false + nullAllowed=true → still prune by min/max
+  EXPECT_FALSE(likeNullAllowed->testBytesRange("xyz", "zzz", false));
+  EXPECT_FALSE(likeNullAllowed->testBytesRange("aaa", "aab", false));
+  EXPECT_TRUE(likeNullAllowed->testBytesRange("abc", "abcz", false));
+
+  // Pattern "abc%" with nullAllowed=false
+  auto likeNoNull = std::make_unique<common::Like>("abc%", false);
+
+  // hasNull=true + nullAllowed=false → prune normally
+  EXPECT_FALSE(likeNoNull->testBytesRange("xyz", "zzz", true));
+  EXPECT_TRUE(likeNoNull->testBytesRange("abc", "abcz", true));
+}
+
+TEST(FilterTest, likeTestBytesRangeCopyConstructor) {
+  // Verify copy constructor preserves prefix info.
+  auto original = std::make_unique<common::Like>("hello%", false);
+  ASSERT_TRUE(original->isPrefixPattern());
+  EXPECT_EQ("hello", original->prefix());
+
+  auto copy = std::make_unique<common::Like>(*original, true);
+  ASSERT_TRUE(copy->isPrefixPattern());
+  EXPECT_EQ("hello", copy->prefix());
+
+  // Copy should work for pruning: "hell" < "hello" < "hellp" (upper bound)
+  EXPECT_TRUE(copy->testBytesRange("hell", "helloworld", false));
+  EXPECT_FALSE(copy->testBytesRange("hellp", "zzz", false));
+
+  // Copy has nullAllowed=true, so hasNull=true → always true
+  EXPECT_TRUE(copy->testBytesRange("zzz", "zzz", true));
+}
+
+TEST(FilterTest, likeTestBytesRangeEdgeCases) {
+  // All 0xFF prefix: "abc\xff%" -> upper bound is "abd" (0xFF is stripped,
+  // then 'c' is incremented to 'd')
+  {
+    std::string pattern = "abc";
+    pattern += '\xFF';
+    pattern += '%';
+    auto like = std::make_unique<common::Like>(pattern, false);
+    EXPECT_TRUE(like->isPrefixPattern());
+    // prefix is "abc\xFF", upper bound is "abd"
+    std::string expectedPrefix = "abc";
+    expectedPrefix += '\xFF';
+    EXPECT_EQ(expectedPrefix, like->prefix());
+
+    // min="abc\xFF" should overlap
+    std::string minVal = "abc";
+    minVal += '\xFF';
+    EXPECT_TRUE(like->testBytesRange(
+        std::string_view(minVal), std::string_view("abd"), false));
+
+    // min="abd" should NOT overlap (>= upper bound)
+    EXPECT_FALSE(
+        like->testBytesRange(std::string_view("abd"), std::string_view("xyz"), false));
+  }
+
+  // Single byte prefix at max value: "\xff%" -> upper bound is empty
+  // (unbounded above), so only max < prefix can prune.
+  {
+    std::string pattern;
+    pattern += '\xFF';
+    pattern += '%';
+    auto like = std::make_unique<common::Like>(pattern, false);
+    EXPECT_TRUE(like->isPrefixPattern());
+
+    // Cannot prune by upper bound (it's empty/unbounded)
+    EXPECT_TRUE(like->testBytesRange("zzz", std::nullopt, false));
+    EXPECT_TRUE(like->testBytesRange(
+        std::string_view("\xFF"), std::string_view("\xFF\xFF"), false));
+
+    // Can prune by lower bound if max < prefix
+    std::string maxBelowFF = "abc";
+    EXPECT_FALSE(like->testBytesRange(
+        std::string_view("aaa"), std::string_view(maxBelowFF), false));
+  }
+
+  // Empty prefix after trailing %: just "%" → Like constructor rejects it.
+  {
+    EXPECT_THROW(
+        std::make_unique<common::Like>("%", false), BoltRuntimeError);
+  }
+}
+
 } // namespace
 } // namespace bytedance::bolt
