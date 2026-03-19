@@ -34,6 +34,7 @@
 #include "bolt/common/base/Nulls.h"
 #include "bolt/dwio/common/BitPackDecoder.h"
 #include "bolt/dwio/common/DecoderUtil.h"
+#include "bolt/dwio/common/SelectionPushdown.h"
 #include "bolt/dwio/common/TypeUtil.h"
 #include "bolt/dwio/parquet/reader/RleBpDecoder.h"
 namespace bytedance::bolt::parquet {
@@ -180,6 +181,31 @@ class RleBpDataDecoder : public bytedance::bolt::parquet::RleBpDecoder {
     auto numBits = bitOffset_ +
         (rows[rowIndex + numRows - 1] + 1 - currentRow) * bitWidth_;
 
+    // PEXT selection pushdown: bypass unpack + processRun when the filter
+    // cache is fully populated and we can evaluate the filter on raw packed
+    // bits. This avoids decoding and dictionary translation for failing values.
+    if constexpr (hasFilter && !hasHook && !scatter &&
+                   Visitor::kSupportsPextSelection) {
+      if (visitor.canUsePextSelection() && bitWidth_ <= 16) {
+        visitor.template processRunWithPextSelection<hasFilter, scatter>(
+            reinterpret_cast<const uint64_t*>(super::bufferStart_),
+            bitOffset_,
+            bitWidth_,
+            numRows,
+            currentRow,
+            rows,
+            rowIndex,
+            scatterRows,
+            filterHits,
+            values,
+            numValues);
+        super::bufferStart_ += numBits >> 3;
+        bitOffset_ = numBits & 7;
+        return;
+      }
+    }
+
+    // Fallback: decode all values then filter.
     using TValues = typename std::remove_reference<decltype(values[0])>::type;
     using TIndex = typename std::make_signed_t<
         typename dwio::common::make_index<TValues>::type>;

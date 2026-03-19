@@ -715,6 +715,139 @@ void PageReader::makeFilterCache(dwio::common::ScanState& state) {
   state.rawState.filterCache = state.filterCache.data();
 }
 
+void PageReader::prePopulateFilterCache(
+    dwio::common::ScanState& state,
+    dwio::common::SelectiveColumnReader& reader) {
+  auto* filter = reader.scanSpec()->filter();
+  if (!filter || !filter->isDeterministic()) {
+    return;
+  }
+  auto numEntries = state.dictionary.numValues;
+  // Limit eager population to reasonably sized dictionaries.
+  // Larger dictionaries are rare and the O(n) cost is less justified.
+  constexpr int32_t kMaxDictSizeForEagerPopulation = 65536;
+  if (numEntries <= 0 || numEntries > kMaxDictSizeForEagerPopulation) {
+    return;
+  }
+  // Do not use selection pushdown if there is a secondary dictionary
+  // (ORC-style inDictionary), since Parquet doesn't have this.
+  if (state.inDictionary) {
+    return;
+  }
+
+  auto* values = state.dictionary.values
+      ? state.dictionary.values->as<char>()
+      : nullptr;
+  if (!values) {
+    return;
+  }
+
+  state.passBitmap.resize(numEntries);
+  auto* bitmap = state.passBitmap.data();
+  auto* cache = state.filterCache.data();
+
+  // Determine value type from the Bolt type and apply the filter to each
+  // dictionary entry.
+  //
+  // IMPORTANT: Dictionary values are stored at the Parquet PHYSICAL type
+  // size, not the Bolt logical type size. For example, SMALLINT columns use
+  // Parquet INT32, so dictionary values are int32_t (4 bytes each), not
+  // int16_t. Short decimals from INT32 are expanded to int64_t during
+  // dictionary decode.
+  auto typeKind = reader.fileType().type()->kind();
+  switch (typeKind) {
+    case TypeKind::BOOLEAN:
+    case TypeKind::TINYINT:
+    case TypeKind::SMALLINT:
+    case TypeKind::INTEGER:
+    case TypeKind::BIGINT: {
+      // Determine the in-memory byte width from the Parquet physical type.
+      // After dictionary decode, the buffer contains:
+      //   - Parquet INT32 → int32_t (4 bytes), except short decimals → int64_t
+      //   - Parquet INT64 → int64_t (8 bytes), except timestamps → int128_t
+      // BOOLEAN/TINYINT/SMALLINT/INTEGER all map to Parquet INT32 = 4 bytes.
+      // BIGINT maps to Parquet INT64 = 8 bytes (or short decimal from INT32
+      // expanded to 8 bytes).
+      int32_t width = 0;
+      if (type_->parquetType_.has_value()) {
+        auto parquetType = type_->parquetType_.value();
+        if (parquetType == thrift::Type::INT32 ||
+            parquetType == thrift::Type::FLOAT) {
+          width = 4;
+        } else if (
+            parquetType == thrift::Type::INT64 ||
+            parquetType == thrift::Type::DOUBLE) {
+          width = 8;
+        }
+      }
+      // Short decimals from Parquet INT32 are expanded to int64_t during
+      // dictionary decode, so their actual in-memory width is 8.
+      if (type_->type()->isShortDecimal() && width == 4) {
+        width = 8;
+      }
+      if (width == 0) {
+        state.passBitmap.clear();
+        return;
+      }
+      for (int32_t i = 0; i < numEntries; ++i) {
+        int64_t value = 0;
+        switch (width) {
+          case 4:
+            value = reinterpret_cast<const int32_t*>(values)[i];
+            break;
+          case 8:
+            value = reinterpret_cast<const int64_t*>(values)[i];
+            break;
+        }
+        bool passed = filter->testInt64(value);
+        cache[i] = passed ? dwio::common::FilterResult::kSuccess
+                          : dwio::common::FilterResult::kFailure;
+        bitmap[i] = passed ? 1 : 0;
+      }
+      break;
+    }
+    case TypeKind::REAL: {
+      auto* floatValues = reinterpret_cast<const float*>(values);
+      for (int32_t i = 0; i < numEntries; ++i) {
+        bool passed = filter->testFloat(floatValues[i]);
+        cache[i] = passed ? dwio::common::FilterResult::kSuccess
+                          : dwio::common::FilterResult::kFailure;
+        bitmap[i] = passed ? 1 : 0;
+      }
+      break;
+    }
+    case TypeKind::DOUBLE: {
+      auto* doubleValues = reinterpret_cast<const double*>(values);
+      for (int32_t i = 0; i < numEntries; ++i) {
+        bool passed = filter->testDouble(doubleValues[i]);
+        cache[i] = passed ? dwio::common::FilterResult::kSuccess
+                          : dwio::common::FilterResult::kFailure;
+        bitmap[i] = passed ? 1 : 0;
+      }
+      break;
+    }
+    case TypeKind::VARCHAR:
+    case TypeKind::VARBINARY: {
+      auto* stringValues = reinterpret_cast<const StringView*>(values);
+      for (int32_t i = 0; i < numEntries; ++i) {
+        bool passed =
+            filter->testBytes(stringValues[i].data(), stringValues[i].size());
+        cache[i] = passed ? dwio::common::FilterResult::kSuccess
+                          : dwio::common::FilterResult::kFailure;
+        bitmap[i] = passed ? 1 : 0;
+      }
+      break;
+    }
+    default:
+      // Unsupported type for eager population. Leave cache as kUnknown
+      // and clear the bitmap so selection pushdown won't be used.
+      state.passBitmap.clear();
+      return;
+  }
+  // Update raw state to reflect the populated bitmap.
+  state.updateRawState();
+}
+
 namespace {
 int32_t parquetTypeBytes(thrift::Type::type type) {
   switch (type) {
@@ -1299,6 +1432,9 @@ bool PageReader::rowsForPage(
       scanState.dictionary = dictionary_;
       if (hasFilter) {
         makeFilterCache(scanState);
+        // Eagerly evaluate the filter for all dictionary entries and build
+        // the pass bitmap for PEXT-based selection pushdown.
+        prePopulateFilterCache(scanState, reader);
       }
       scanState.updateRawState();
     }

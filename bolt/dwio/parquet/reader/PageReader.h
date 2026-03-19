@@ -268,6 +268,14 @@ class PageReader {
   // Initializes a filter result cache for the dictionary in 'state'.
   void makeFilterCache(dwio::common::ScanState& state);
 
+  // Pre-populates the filter cache for all dictionary entries and builds
+  // the passBitmap for PEXT-based selection pushdown. Called after
+  // makeFilterCache() when the filter is deterministic and the dictionary
+  // is small enough. Sets filterCacheComplete and passBitmap in state.
+  void prePopulateFilterCache(
+      dwio::common::ScanState& state,
+      dwio::common::SelectiveColumnReader& reader);
+
   // Makes a decoder based on 'encoding_' for bytes from ''pageData_' to
   // 'pageData_' + 'encodedDataSize_'.
   void makedecoder();

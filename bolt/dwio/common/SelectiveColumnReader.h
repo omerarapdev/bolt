@@ -82,6 +82,13 @@ struct RawScanState {
   RawDictionaryState dictionary2;
   const uint64_t* __restrict FOLLY_NULLABLE inDictionary{nullptr};
   uint8_t* __restrict FOLLY_NULLABLE filterCache;
+
+  // Selection pushdown state. When filterCacheComplete is true, all entries
+  // in filterCache have been resolved (no kUnknown entries remain), and
+  // passBitmap provides a compact 1-byte-per-entry pass/fail bitmap suitable
+  // for PEXT-based selection pushdown.
+  bool filterCacheComplete{false};
+  const uint8_t* FOLLY_NULLABLE passBitmap{nullptr};
 };
 
 // Maintains state for encoding between calls to readWithVisitor of
@@ -104,6 +111,7 @@ struct ScanState {
     dictionary.clear();
     dictionary2.clear();
     inDictionary = nullptr;
+    passBitmap.clear();
     updateRawState();
   }
 
@@ -130,6 +138,12 @@ struct ScanState {
   // index. The visitor needs to reset this if the dictionary changes
   // in mid scan.
   raw_vector<uint8_t> filterCache;
+
+  // Selection pushdown: per-dictionary-entry pass/fail bitmap.
+  // passBitmap[i] is non-zero if dictionary entry i passes the filter.
+  // Populated eagerly by prePopulateFilterCache() when the dictionary
+  // is small enough and the filter is deterministic.
+  raw_vector<uint8_t> passBitmap;
 
   // The above as raw pointers.
   RawScanState rawState;

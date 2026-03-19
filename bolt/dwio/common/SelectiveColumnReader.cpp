@@ -53,6 +53,9 @@ void ScanState::updateRawState() {
   rawState.dictionary2.numValues = dictionary2.numValues;
   rawState.inDictionary = inDictionary ? inDictionary->as<uint64_t>() : nullptr;
   rawState.filterCache = filterCache.data();
+  rawState.passBitmap = passBitmap.empty() ? nullptr : passBitmap.data();
+  rawState.filterCacheComplete =
+      rawState.passBitmap != nullptr && !passBitmap.empty();
 }
 
 SelectiveColumnReader::SelectiveColumnReader(
@@ -447,6 +450,10 @@ void SelectiveColumnReader::resetFilterCaches() {
         FilterResult::kUnknown,
         scanState_.filterCache.size());
   }
+  // Clear selection pushdown state when filter cache is reset.
+  // It will be re-populated by prePopulateFilterCache() if applicable.
+  scanState_.passBitmap.clear();
+  scanState_.updateRawState();
 }
 
 void SelectiveColumnReader::addParentNulls(

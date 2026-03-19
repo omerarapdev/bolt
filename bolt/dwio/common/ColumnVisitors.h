@@ -33,6 +33,7 @@
 #include "bolt/common/base/Portability.h"
 #include "bolt/common/base/SimdUtil.h"
 #include "bolt/dwio/common/DecoderUtil.h"
+#include "bolt/dwio/common/SelectionPushdown.h"
 #include "bolt/dwio/common/SelectiveColumnReader.h"
 #include "bolt/dwio/common/TypeUtil.h"
 namespace bytedance::bolt::dwio::common {
@@ -163,6 +164,9 @@ class ColumnVisitor {
   using DataType = T;
   static constexpr bool dense = isDense;
   static constexpr bool kHasBulkPath = true;
+  /// Whether this visitor supports PEXT selection pushdown. Only dictionary
+  /// visitors override this to true.
+  static constexpr bool kSupportsPextSelection = false;
   ColumnVisitor(
       TFilter& filter,
       SelectiveColumnReader* reader,
@@ -718,6 +722,8 @@ class DictionaryColumnVisitor
   using super = ColumnVisitor<T, TFilter, ExtractValues, isDense>;
 
  public:
+  static constexpr bool kSupportsPextSelection = true;
+
   DictionaryColumnVisitor(
       TFilter& filter,
       SelectiveColumnReader* reader,
@@ -1002,6 +1008,93 @@ class DictionaryColumnVisitor
         filterHits,
         values,
         numValues);
+  }
+
+  /// Returns true if PEXT-based selection pushdown can be used for this
+  /// visitor. Requires: no stride dictionary (inDict is null), filter cache
+  /// fully populated, and pass bitmap available.
+  bool canUsePextSelection() const {
+    return !inDict() && state_.filterCacheComplete &&
+        state_.passBitmap != nullptr;
+  }
+
+  /// PEXT selection pushdown replacement for processRun(). Instead of
+  /// decoding ALL dictionary indices then filtering, this scans raw packed
+  /// bits with a pre-computed pass bitmap, extracting only passing values.
+  ///
+  /// After selection, translates passing dictionary indices to values
+  /// in-place. sizeof(TIndex) == sizeof(T) always holds (see make_index),
+  /// so in-place forward translation is safe.
+  template <bool hasFilter, bool scatter>
+  void processRunWithPextSelection(
+      const uint64_t* FOLLY_NONNULL packedData,
+      int32_t bitOffset,
+      uint8_t bitWidth,
+      int32_t numInput,
+      int32_t currentRow,
+      const int32_t* FOLLY_NONNULL rows,
+      int32_t rowIndex,
+      const int32_t* FOLLY_NULLABLE scatterRows,
+      int32_t* FOLLY_NULLABLE filterHits,
+      T* FOLLY_NONNULL values,
+      int32_t& numValues) {
+    static_assert(hasFilter, "PEXT selection only applies with filter");
+    constexpr bool kFilterOnly =
+        std::is_same_v<typename super::Extract, DropValues>;
+    using TIndex = typename make_index<T>::type;
+
+    int32_t oldNumValues = numValues;
+
+    // Determine if rows are consecutive (dense).
+    bool isDenseRun = isDense ||
+        (numInput > 0 &&
+         rows[rowIndex + numInput - 1] - rows[rowIndex] == numInput - 1);
+
+    // The packed data starts at currentRow, but the first requested row
+    // may be past that. Adjust the bit offset to skip values before
+    // rows[rowIndex].
+    int32_t adjustedBitOffset =
+        bitOffset + (rows[rowIndex] - currentRow) * bitWidth;
+
+    if (isDenseRun) {
+      selectiveScanDense<kFilterOnly, TIndex>(
+          packedData,
+          adjustedBitOffset,
+          bitWidth,
+          state_.passBitmap,
+          rows[rowIndex],
+          numInput,
+          scatter ? scatterRows + super::rowIndex_ : nullptr,
+          filterHits,
+          reinterpret_cast<TIndex*>(values),
+          numValues);
+    } else {
+      selectiveScanSparse<kFilterOnly, TIndex>(
+          packedData,
+          bitOffset,
+          bitWidth,
+          state_.passBitmap,
+          rows + rowIndex,
+          numInput,
+          currentRow,
+          scatter ? scatterRows + super::rowIndex_ : nullptr,
+          filterHits,
+          reinterpret_cast<TIndex*>(values),
+          numValues);
+    }
+
+    // Translate passing dictionary indices to values in-place.
+    // The selectiveScan wrote raw indices as TIndex at values[old..new).
+    // Since sizeof(TIndex) == sizeof(T), forward iteration is safe.
+    if constexpr (!kFilterOnly) {
+      auto* d = dict();
+      auto* idx = reinterpret_cast<TIndex*>(values);
+      for (int32_t i = oldNumValues; i < numValues; ++i) {
+        values[i] = d[idx[i]];
+      }
+    }
+
+    super::rowIndex_ += numInput;
   }
 
  private:
@@ -1324,6 +1417,72 @@ class StringDictionaryColumnVisitor
         filterHits,
         values,
         numValues);
+  }
+
+  /// PEXT selection pushdown for string dictionary columns. Same as
+  /// DictionaryColumnVisitor::processRunWithPextSelection but does NOT
+  /// translate indices through the dictionary — string columns store raw
+  /// dictionary indices that are translated during value materialization.
+  template <bool hasFilter, bool scatter>
+  void processRunWithPextSelection(
+      const uint64_t* FOLLY_NONNULL packedData,
+      int32_t bitOffset,
+      uint8_t bitWidth,
+      int32_t numInput,
+      int32_t currentRow,
+      const int32_t* FOLLY_NONNULL rows,
+      int32_t rowIndex,
+      const int32_t* FOLLY_NULLABLE scatterRows,
+      int32_t* FOLLY_NULLABLE filterHits,
+      int32_t* FOLLY_NONNULL values,
+      int32_t& numValues) {
+    static_assert(hasFilter, "PEXT selection only applies with filter");
+    constexpr bool kFilterOnly =
+        std::is_same_v<typename super::Extract, DropValues>;
+    using TIndex = typename make_index<int32_t>::type;
+
+    // Determine if rows are consecutive (dense).
+    bool isDenseRun = isDense ||
+        (numInput > 0 &&
+         rows[rowIndex + numInput - 1] - rows[rowIndex] == numInput - 1);
+
+    // The packed data starts at currentRow, but the first requested row
+    // may be past that. Adjust the bit offset to skip values before
+    // rows[rowIndex].
+    int32_t adjustedBitOffset =
+        bitOffset + (rows[rowIndex] - currentRow) * bitWidth;
+
+    if (isDenseRun) {
+      selectiveScanDense<kFilterOnly, TIndex>(
+          packedData,
+          adjustedBitOffset,
+          bitWidth,
+          DictSuper::state_.passBitmap,
+          rows[rowIndex],
+          numInput,
+          scatter ? scatterRows + super::rowIndex_ : nullptr,
+          filterHits,
+          reinterpret_cast<TIndex*>(values),
+          numValues);
+    } else {
+      selectiveScanSparse<kFilterOnly, TIndex>(
+          packedData,
+          bitOffset,
+          bitWidth,
+          DictSuper::state_.passBitmap,
+          rows + rowIndex,
+          numInput,
+          currentRow,
+          scatter ? scatterRows + super::rowIndex_ : nullptr,
+          filterHits,
+          reinterpret_cast<TIndex*>(values),
+          numValues);
+    }
+
+    // No dictionary translation needed for string columns — the raw
+    // dictionary indices are stored and translated during materialization.
+
+    super::rowIndex_ += numInput;
   }
 
  private:

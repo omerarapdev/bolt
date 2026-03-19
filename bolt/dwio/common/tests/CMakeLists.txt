@@ -45,6 +45,7 @@ add_executable(
   ReadFileInputStreamTests.cpp
   RetryTests.cpp
   ScanSpecTest.cpp
+  SelectionPushdownTest.cpp
   TestBufferedInput.cpp
   TypeTests.cpp
   WriterTest.cpp
@@ -69,6 +70,16 @@ target_link_libraries(
 add_executable(bolt_dwio_common_int_decoder_benchmark IntDecoderBenchmark.cpp)
 target_link_libraries(
   bolt_dwio_common_int_decoder_benchmark
+  bolt_testutils
+  ${FOLLY_BENCHMARK}
+)
+
+add_executable(
+  bolt_dwio_common_selection_pushdown_benchmark
+  SelectionPushdownBenchmark.cpp
+)
+target_link_libraries(
+  bolt_dwio_common_selection_pushdown_benchmark
   bolt_testutils
   ${FOLLY_BENCHMARK}
 )
