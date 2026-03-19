@@ -82,6 +82,7 @@ class BoltConan(ConanFile):
         "enable_parquet": [True, False],
         "enable_orc": [True, False],
         "enable_txt": [True, False],
+        "enable_vortex": [True, False],
         # file system options
         "enable_hdfs": [True, False],
         "enable_s3": [True, False],
@@ -109,6 +110,7 @@ class BoltConan(ConanFile):
         "enable_parquet": True,
         "enable_orc": True,
         "enable_txt": True,
+        "enable_vortex": False,
         # file system options
         "enable_hdfs": True,
         "enable_s3": False,
@@ -446,6 +448,9 @@ class BoltConan(ConanFile):
 
         tc.cache_variables["BOLT_ENABLE_TXT"] = (
             "ON" if self.options.enable_txt else "OFF"
+        )
+        tc.cache_variables["BOLT_ENABLE_VORTEX"] = (
+            "ON" if self.options.enable_vortex else "OFF"
         )
         if self.options.get_safe("enable_jit"):
             tc.cache_variables["ENABLE_BOLT_JIT"] = "ON"

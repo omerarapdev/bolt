@@ -63,6 +63,10 @@
 #include "bolt/dwio/txt/reader/RegisterTxtReader.h"
 #include "bolt/dwio/txt/writer/RegisterTxtWriter.h"
 #endif
+#ifdef BOLT_ENABLE_VORTEX
+#include "bolt/dwio/vortex/RegisterVortexReader.h"
+#include "bolt/dwio/vortex/RegisterVortexWriter.h"
+#endif
 #include "bolt/expression/FieldReference.h"
 
 #include <boost/lexical_cast.hpp>
@@ -171,6 +175,10 @@ void HiveConnectorFactory::initialize() {
 #ifdef BOLT_ENABLE_TXT
     txt::registerTxtReaderFactory();
     txt::registerTxtWriterFactory();
+#endif
+#ifdef BOLT_ENABLE_VORTEX
+    vortex::registerVortexReaderFactory();
+    vortex::registerVortexWriterFactory();
 #endif
 // Meta's buck build system needs this check.
 #ifdef BOLT_ENABLE_S3

@@ -145,6 +145,7 @@ option(BOLT_ENABLE_PARQUET "Enable Parquet support" OFF)
 option(BOLT_ENABLE_ORC "Enable ORC support" OFF)
 option(BOLT_ENABLE_TXT "Enable TXT read support" OFF)
 option(BOLT_ENABLE_ARROW "Enable Arrow support" OFF)
+option(BOLT_ENABLE_VORTEX "Enable Vortex support" OFF)
 option(BOLT_ENABLE_REMOTE_FUNCTIONS "Enable remote function support" OFF)
 option(BOLT_ENABLE_CCACHE "Use ccache if installed." ON)
 
@@ -398,6 +399,12 @@ if(BOLT_ENABLE_TXT)
   set(BOLT_ENABLE_ARROW ON)
 endif()
 
+if(BOLT_ENABLE_VORTEX)
+  add_definitions(-DBOLT_ENABLE_VORTEX)
+  # Vortex reader/writer uses Arrow C Data Interface for zero-copy data exchange.
+  set(BOLT_ENABLE_ARROW ON)
+endif()
+
 # if(BOLT_ENABLE_ARROW) find_package(Thrift CONFIG REQUIRED) endif()
 
 # define processor variable for conditional compilation
@@ -629,6 +636,16 @@ find_package(gfx-timsort CONFIG REQUIRED)
 find_package(utf8proc REQUIRED)
 
 find_package(date REQUIRED)
+
+if(BOLT_ENABLE_VORTEX)
+  include(FetchContent)
+  FetchContent_Declare(
+    Corrosion
+    GIT_REPOSITORY https://github.com/corrosion-rs/corrosion.git
+    GIT_TAG v0.5
+  )
+  FetchContent_MakeAvailable(Corrosion)
+endif()
 
 include(CTest) # include after project() but before add_subdirectory()
 

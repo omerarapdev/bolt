@@ -59,7 +59,8 @@ enum class FileFormat {
   PARQUET = 7,
   ALPHA = 8,
   ORC = 9,
-  LANCE = 10
+  LANCE = 10,
+  VORTEX = 11
 };
 
 FileFormat toFileFormat(std::string s);

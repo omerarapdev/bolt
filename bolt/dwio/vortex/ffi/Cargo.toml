@@ -1,0 +1,21 @@
+[package]
+name = "vortex-bolt-ffi"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+vortex = { version = "0.64", features = ["files"] }
+vortex-array = "0.64"
+vortex-scan = "0.64"
+vortex-file = "0.64"
+vortex-error = "0.64"
+vortex-io = { version = "0.64", features = ["tokio"] }
+vortex-session = "0.64"
+arrow = { version = "57", features = ["ffi"] }
+arrow-schema = "57"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "fs"] }
+bytes = "1"
+futures = "0.3"

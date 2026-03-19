@@ -52,6 +52,8 @@ FileFormat toFileFormat(std::string s) {
     return FileFormat::ALPHA;
   } else if (s == "orc") {
     return FileFormat::ORC;
+  } else if (s == "vortex") {
+    return FileFormat::VORTEX;
   }
   return FileFormat::UNKNOWN;
 }
@@ -76,6 +78,8 @@ std::string toString(FileFormat fmt) {
       return "alpha";
     case FileFormat::ORC:
       return "orc";
+    case FileFormat::VORTEX:
+      return "vortex";
     default:
       return "unknown";
   }
