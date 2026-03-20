@@ -40,6 +40,7 @@
 #include "bolt/vector/ComplexVector.h"
 #include "bolt/vector/DictionaryVector.h"
 #include "bolt/vector/FlatVector.h"
+#include "bolt/vector/VariantVector.h"
 #include "bolt/vector/VectorTypeUtils.h"
 #include "bolt/vector/arrow/Abi.h"
 
@@ -342,6 +343,8 @@ const char* exportArrowFormatStr(
       return "+m"; // map
     case TypeKind::ROW:
       return "+s"; // struct
+    case TypeKind::VARIANT:
+      return "+s"; // variant is a struct
 
     default:
       BOLT_NYI("Unable to map type '{}' to ArrowSchema.", type->kind());
@@ -1139,8 +1142,9 @@ void exportToArrowImpl(
     ArrowArray&,
     memory::MemoryPool*);
 
-void exportRows(
-    const RowVector& vec,
+template <typename T>
+void exportRowsImpl(
+    const T& vec,
     const Selection& rows,
     const ArrowOptions& options,
     ArrowArray& out,
@@ -1167,6 +1171,26 @@ void exportRows(
       throw;
     }
   }
+}
+
+void exportRows(
+    const RowVector& vec,
+    const Selection& rows,
+    const ArrowOptions& options,
+    ArrowArray& out,
+    memory::MemoryPool* pool,
+    BoltToArrowBridgeHolder& holder) {
+  exportRowsImpl(vec, rows, options, out, pool, holder);
+}
+
+void exportRows(
+    const VariantVector& vec,
+    const Selection& rows,
+    const ArrowOptions& options,
+    ArrowArray& out,
+    memory::MemoryPool* pool,
+    BoltToArrowBridgeHolder& holder) {
+  exportRowsImpl(vec, rows, options, out, pool, holder);
 }
 
 template <typename Vector>
@@ -1733,6 +1757,10 @@ void exportToArrowImpl(
       exportRows(
           *vec.asUnchecked<RowVector>(), rows, options, out, pool, *holder);
       break;
+    case VectorEncoding::Simple::VARIANT:
+      exportRows(
+          *vec.asUnchecked<VariantVector>(), rows, options, out, pool, *holder);
+      break;
     case VectorEncoding::Simple::ARRAY:
       exportArrays(
           *vec.asUnchecked<ArrayVector>(), rows, options, out, pool, *holder);
@@ -1921,6 +1949,26 @@ TypePtr importFromArrowImpl(
             return TIMESTAMP_WITH_TIME_ZONE();
           }
 
+          auto isVariant = [&]() -> bool {
+            if (childTypes.size() != 2) {
+              return false;
+            }
+            if (!childTypes[0]->isVarbinary() ||
+                !childTypes[1]->isVarbinary()) {
+              return false;
+            }
+            auto n0 = childNames[0];
+            auto n1 = childNames[1];
+            std::transform(n0.begin(), n0.end(), n0.begin(), ::tolower);
+            std::transform(n1.begin(), n1.end(), n1.begin(), ::tolower);
+            return (n0 == "value" && n1 == "metadata") ||
+                (n0 == "metadata" && n1 == "value");
+          }();
+
+          if (isVariant) {
+            return VARIANT();
+          }
+
           return ROW(std::move(childNames), std::move(childTypes));
         }
 
@@ -1986,6 +2034,24 @@ void exportArrayToArrowSchema(
   // Name is required, and "item" is the default name used in arrow itself.
   child->name = "item";
   bridgeHolder->setChildAtIndex(0, std::move(child), arrowSchema);
+}
+
+void exportVariantToArrowSchema(
+    const VariantVector& variant,
+    ArrowSchema& arrowSchema,
+    const ArrowOptions& options,
+    BoltToArrowSchemaBridgeHolder* bridgeHolder,
+    memory::MemoryPool* pool) {
+  auto& type = variant.type();
+  auto numChildren = variant.childrenSize();
+  bridgeHolder->childrenRaw.resize(numChildren);
+  bridgeHolder->childrenOwned.resize(numChildren);
+  for (column_index_t i = 0; i < numChildren; ++i) {
+    auto child = std::make_unique<ArrowSchema>();
+    exportToArrow(variant.childAt(i), *child, options, {}, pool);
+    child->name = (i == 0) ? "value" : "metadata";
+    bridgeHolder->setChildAtIndex(i, std::move(child), arrowSchema);
+  }
 }
 
 void exportRowToArrowSchema(
@@ -2118,6 +2184,15 @@ void exportToArrow(
             bridgeHolder.get(),
             fieldNames,
             pool);
+      } else if (
+          vec->valueVector() != nullptr &&
+          vec->wrappedVector()->encoding() == VectorEncoding::Simple::VARIANT) {
+        exportVariantToArrowSchema(
+            *vec->wrappedVector()->asUnchecked<VariantVector>(),
+            arrowSchema,
+            options,
+            bridgeHolder.get(),
+            pool);
       } else {
         arrowSchema.n_children = 0;
         arrowSchema.children = nullptr;
@@ -2220,6 +2295,13 @@ void exportToArrow(
           options,
           bridgeHolder.get(),
           fieldNames,
+          pool);
+    } else if (type->kind() == TypeKind::VARIANT) {
+      exportVariantToArrowSchema(
+          *vec->asUnchecked<VariantVector>(),
+          arrowSchema,
+          options,
+          bridgeHolder.get(),
           pool);
     } else {
       BOLT_DCHECK_EQ(type->size(), 0);

@@ -488,6 +488,37 @@ std::shared_ptr<const ParquetTypeWithId> ReaderBase::getParquetColumnInfo(
     }
     BOLT_CHECK(!children.empty());
 
+    // Detect Spark 4.0 Variant structure: STRUCT<value BINARY, metadata BINARY>
+    if (children.size() == 2 && children[0]->type()->isVarbinary() &&
+        children[1]->type()->isVarbinary()) {
+      auto child0Name =
+          std::static_pointer_cast<const ParquetTypeWithId>(children[0])->name_;
+      auto child1Name =
+          std::static_pointer_cast<const ParquetTypeWithId>(children[1])->name_;
+      folly::toLowerAscii(child0Name);
+      folly::toLowerAscii(child1Name);
+      if ((child0Name == "value" && child1Name == "metadata") ||
+          (child0Name == "metadata" && child1Name == "value")) {
+        if (child0Name == "metadata") {
+          std::swap(children[0], children[1]);
+        }
+        return std::make_shared<const ParquetTypeWithId>(
+            VARIANT(),
+            std::move(children),
+            curSchemaIdx,
+            maxSchemaElementIdx,
+            ParquetTypeWithId::kNonLeaf,
+            std::move(name),
+            std::nullopt,
+            std::nullopt,
+            std::nullopt,
+            maxRepeat,
+            maxDefine,
+            isOptional,
+            isRepeated);
+      }
+    }
+
     if (schemaElement.__isset.converted_type) {
       switch (schemaElement.converted_type) {
         case thrift::ConvertedType::LIST: {

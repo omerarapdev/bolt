@@ -36,6 +36,7 @@ using ondemandElementResult = simdjson::simdjson_result<ondemandElement>;
 using domArray = simdjson::dom::array;
 using ondemandArray = simdjson::ondemand::array;
 
+#if __cplusplus >= 202002L
 template <typename T>
 concept JsonElementConcept = std::is_same_v<T, ondemandElement> ||
     std::is_same_v<T, ondemandElementResult> || std::is_same_v<T, domElement> ||
@@ -47,6 +48,10 @@ concept JsonObjectKeyValuePairConcept =
     std::is_same_v<T, simdjson::simdjson_result<simdjson::ondemand::field>> ||
     std::is_same_v<T, simdjson::dom::key_value_pair> ||
     std::is_same_v<T, simdjson::simdjson_result<simdjson::dom::key_value_pair>>;
+#else
+#define JsonElementConcept typename
+#define JsonObjectKeyValuePairConcept typename
+#endif
 
 enum BoltJsonElementType {
   ARRAY = 1,
