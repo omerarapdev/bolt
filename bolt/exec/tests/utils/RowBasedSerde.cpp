@@ -17,6 +17,7 @@
 #include "bolt/exec/tests/utils/RowBasedSerde.h"
 #include "bolt/vector/ComplexVector.h"
 #include "bolt/vector/FlatVector.h"
+#include "bolt/exec/VariantSerdeDetail.h"
 #include "bolt/vector/VariantVector.h"
 namespace bytedance::bolt::exec {
 
@@ -63,20 +64,7 @@ void serializeOne<TypeKind::VARIANT>(
     const BaseVector& vector,
     vector_size_t index,
     RowBasedSerializeStream& stream) {
-  const auto* wrapped = vector.wrappedVector();
-  BOLT_CHECK_EQ(
-      wrapped->encoding(),
-      VectorEncoding::Simple::VARIANT,
-      "Unexpected encoding for VARIANT vector: {}",
-      wrapped->encoding());
-
-  auto variantVector = wrapped->asUnchecked<VariantVector>();
-  const auto wrappedIndex = vector.wrappedIndex(index);
-  const auto variant = variantVector->valueAt(wrappedIndex);
-  stream.appendOne<int32_t>(variant.value.size());
-  stream.appendStringView(variant.value);
-  stream.appendOne<int32_t>(variant.metadata.size());
-  stream.appendStringView(variant.metadata);
+  variant_serde::serializeVariant(vector, index, stream);
 }
 
 template <>
@@ -269,33 +257,7 @@ void deserializeOne<TypeKind::VARIANT>(
     vector_size_t index,
     BaseVector& result,
     bool exactSize) {
-  if (result.encoding() == VectorEncoding::Simple::VARIANT) {
-    auto variantVector = result.asUnchecked<VariantVector>();
-    deserializeString(in, index, *variantVector->valueVector(), exactSize);
-    deserializeString(in, index, *variantVector->metadataVector(), exactSize);
-  } else {
-    BOLT_CHECK_EQ(result.encoding(), VectorEncoding::Simple::FLAT);
-    auto values = result.asUnchecked<FlatVector<VariantValue>>();
-
-    auto readPart = [&](StringView& part) {
-      auto size = in.read<int32_t>();
-      if (StringView::isInline(size)) {
-        char start[StringView::kInlineSize];
-        in.readBytes(start, size);
-        part = StringView(start, size);
-      } else {
-        auto buffer = AlignedBuffer::allocate<char>(size, result.pool());
-        in.readBytes(buffer->asMutable<char>(), size);
-        part = StringView(buffer->as<char>(), size);
-        values->addStringBuffer(buffer);
-      }
-    };
-
-    VariantValue variant;
-    readPart(variant.value);
-    readPart(variant.metadata);
-    values->set(index, variant);
-  }
+  variant_serde::deserializeVariant(in, index, result, exactSize, deserializeString);
 }
 
 std::vector<uint64_t> readNulls(ByteInputStream& in, int32_t size) {
@@ -473,25 +435,8 @@ std::optional<int32_t> compare<TypeKind::VARIANT>(
     const BaseVector& right,
     vector_size_t index,
     CompareFlags flags) {
-  const auto* wrapped = right.wrappedVector();
-  BOLT_CHECK_EQ(
-      wrapped->encoding(),
-      VectorEncoding::Simple::VARIANT,
-      "Unexpected encoding for VARIANT vector: {}",
-      wrapped->encoding());
-
-  auto variantVector = wrapped->asUnchecked<VariantVector>();
-  const auto wrappedIndex = right.wrappedIndex(index);
-  const auto rightValue = variantVector->valueAt(wrappedIndex);
-
-  std::string storage;
-  auto leftValue = readStringView(left, storage);
-  auto result = leftValue.compare(rightValue.value);
-  if (result == 0) {
-    auto leftMetadata = readStringView(left, storage);
-    result = leftMetadata.compare(rightValue.metadata);
-  }
-  return flags.ascending ? result : result * -1;
+  return variant_serde::compareVariantStreamVsVector(
+      left, right, index, flags, readStringView);
 }
 
 template <>
@@ -714,17 +659,8 @@ std::optional<int32_t> compare<TypeKind::VARIANT>(
     ByteInputStream& right,
     const Type* /*type*/,
     CompareFlags flags) {
-  std::string leftStorage;
-  std::string rightStorage;
-  StringView leftValue = readStringView(left, leftStorage);
-  StringView rightValue = readStringView(right, rightStorage);
-  auto result = leftValue.compare(rightValue);
-  if (result == 0) {
-    auto leftMetadata = readStringView(left, leftStorage);
-    auto rightMetadata = readStringView(right, rightStorage);
-    result = leftMetadata.compare(rightMetadata);
-  }
-  return flags.ascending ? result : result * -1;
+  return variant_serde::compareVariantStreamVsStream(
+      left, right, flags, readStringView);
 }
 
 std::optional<int32_t> compareArrays(
@@ -850,10 +786,7 @@ template <>
 uint64_t hashOne<TypeKind::VARIANT>(
     ByteInputStream& stream,
     const Type* /*type*/) {
-  std::string storage;
-  auto value = readStringView(stream, storage);
-  auto metadata = readStringView(stream, storage);
-  return folly::hasher<VariantValue>()({value, metadata});
+  return variant_serde::hashVariant(stream, readStringView);
 }
 
 uint64_t

@@ -44,6 +44,28 @@ namespace bytedance::bolt {
 
 namespace {
 
+/// Convert a VariantValue to its JSON string representation.
+/// Shared between the isMapKey and non-isMapKey branches of generateJsonTyped.
+inline void appendVariantAsJson(
+    const VariantValue& value,
+    std::string& result) {
+  if (!value.metadata.empty()) {
+    auto decoded = functions::sparksql::variant::SparkVariantReader::decode(
+        value.value, value.metadata);
+    if (decoded.has_value()) {
+      result.append(*decoded);
+    } else {
+      result.append("null");
+    }
+  } else if (simdjson::validate_utf8(
+                 value.value.data(), value.value.size())) {
+    result.append(value.value);
+  } else {
+    folly::json::serialization_opts opts;
+    folly::json::escapeString(value.value, result, opts);
+  }
+}
+
 template <typename T, bool isMapKey = false>
 void generateJsonTyped(
     const SimpleVector<T>& input,
@@ -149,17 +171,7 @@ void generateJsonTyped(
               type->toString()));
         }
       } else if constexpr (std::is_same_v<T, VariantValue>) {
-        if (!value.metadata.empty()) {
-          result.append(
-              functions::sparksql::variant::SparkVariantReader::decode(
-                  value.value, value.metadata));
-        } else if (simdjson::validate_utf8(
-                       value.value.data(), value.value.size())) {
-          result.append(value.value);
-        } else {
-          folly::json::serialization_opts opts;
-          folly::json::escapeString(value.value, result, opts);
-        }
+        appendVariantAsJson(value, result);
       } else {
         // No other physical types are currently supported
         BOLT_FAIL(fmt::format(
@@ -172,17 +184,7 @@ void generateJsonTyped(
       } else if constexpr (std::is_same_v<T, Timestamp>) {
         result.append(std::to_string(value));
       } else if constexpr (std::is_same_v<T, VariantValue>) {
-        if (!value.metadata.empty()) {
-          result.append(
-              functions::sparksql::variant::SparkVariantReader::decode(
-                  value.value, value.metadata));
-        } else if (simdjson::validate_utf8(
-                       value.value.data(), value.value.size())) {
-          result.append(value.value);
-        } else {
-          folly::json::serialization_opts opts;
-          folly::json::escapeString(value.value, result, opts);
-        }
+        appendVariantAsJson(value, result);
       } else if (type->isDate()) {
         result.append(DATE()->toString(value));
       } else if (type->isDecimal()) {

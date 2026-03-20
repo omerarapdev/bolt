@@ -49,8 +49,13 @@ concept JsonObjectKeyValuePairConcept =
     std::is_same_v<T, simdjson::dom::key_value_pair> ||
     std::is_same_v<T, simdjson::simdjson_result<simdjson::dom::key_value_pair>>;
 #else
+// Pre-C++20 fallback: these macros expand to 'typename' so that
+// template <JsonElementConcept T> compiles as template <typename T>.
+// They are #undef'd at the end of this header to avoid polluting the
+// global macro namespace.
 #define JsonElementConcept typename
 #define JsonObjectKeyValuePairConcept typename
+#define BOLT_JSON_UTIL_UNDEF_CONCEPT_MACROS
 #endif
 
 enum BoltJsonElementType {
@@ -632,3 +637,9 @@ inline bool traversingByTokens(
 
 } // namespace JsonUtil
 } // namespace bytedance::bolt::functions
+
+#ifdef BOLT_JSON_UTIL_UNDEF_CONCEPT_MACROS
+#undef JsonElementConcept
+#undef JsonObjectKeyValuePairConcept
+#undef BOLT_JSON_UTIL_UNDEF_CONCEPT_MACROS
+#endif

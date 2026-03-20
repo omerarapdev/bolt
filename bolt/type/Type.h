@@ -357,10 +357,14 @@ struct TypeTraits<TypeKind::VARIANT> {
   using ImplType = VariantType;
   using NativeType = VariantValue;
   using DeepCopiedType = OwnedVariantValue;
+  // VARIANT has 2 physical children (value, metadata) and its own vector class,
+  // but is treated as a leaf type in the type system (no user-visible children).
   static constexpr uint32_t minSubTypes = 0;
   static constexpr uint32_t maxSubTypes = 0;
   static constexpr TypeKind typeKind = TypeKind::VARIANT;
-  static constexpr bool isPrimitiveType = true;
+  // NOT a primitive: it has composite storage (VariantVector with 2 children).
+  // This ensures SimpleFunctionAdapter doesn't try to treat it as a flat scalar.
+  static constexpr bool isPrimitiveType = false;
   static constexpr bool isFixedWidth = false;
   static constexpr const char* name = "VARIANT";
 };
@@ -835,12 +839,18 @@ class VariantType : public TypeBase<TypeKind::VARIANT> {
     return sizeof(VariantValue);
   }
 
+  /// VARIANT comparison is byte-level and NOT semantically correct.
+  /// The same logical value (e.g., integer 42) can have different binary
+  /// representations (INT1 vs INT4 vs INT8), which compare as unequal.
+  /// Mark as non-orderable/non-comparable to prevent the query planner
+  /// from generating GROUP BY, JOIN, DISTINCT, or ORDER BY plans on
+  /// VARIANT columns that would produce silently wrong results.
   bool isOrderable() const override {
-    return true;
+    return false;
   }
 
   bool isComparable() const override {
-    return true;
+    return false;
   }
 
   bool equivalent(const Type& other) const override {

@@ -1035,7 +1035,13 @@ void readRowVector(
   const int32_t numChildren = source->read<int32_t>();
 
   std::vector<VectorPtr>* children;
-  if (result->encoding() == VectorEncoding::Simple::ROW) {
+  auto encoding = result->encoding();
+  BOLT_CHECK(
+      encoding == VectorEncoding::Simple::ROW ||
+          encoding == VectorEncoding::Simple::VARIANT,
+      "readRowVector: unexpected encoding {}, expected ROW or VARIANT",
+      encoding);
+  if (encoding == VectorEncoding::Simple::ROW) {
     children = &result->asUnchecked<RowVector>()->children();
   } else {
     children = &result->asUnchecked<VariantVector>()->children();

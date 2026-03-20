@@ -1064,8 +1064,8 @@ static size_t estimateCellBytes(const VectorPtr& vec, vector_size_t row) {
     case TypeKind::VARIANT: {
       auto variantv = static_cast<const VariantVector*>(base);
       size_t bytes = 1; // variant validity
-      bytes += estimateCellBytes(variantv->valueVector(), baseIndex);
-      bytes += estimateCellBytes(variantv->metadataVector(), baseIndex);
+      bytes += estimateCellBytes(variantv->valueChildVector(), baseIndex);
+      bytes += estimateCellBytes(variantv->metadataChildVector(), baseIndex);
       return bytes;
     }
 

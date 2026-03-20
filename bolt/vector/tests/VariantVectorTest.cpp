@@ -27,8 +27,8 @@ TEST_F(VariantVectorTest, Basic) {
   EXPECT_EQ(vector->encoding(), VectorEncoding::Simple::VARIANT);
   EXPECT_EQ(vector->type(), type);
 
-  auto valueVector = vector->valueVector();
-  auto metadataVector = vector->metadataVector();
+  auto valueVector = vector->valueChildVector();
+  auto metadataVector = vector->metadataChildVector();
 
   EXPECT_EQ(valueVector->size(), 10);
   EXPECT_EQ(metadataVector->size(), 10);
@@ -70,7 +70,7 @@ TEST_F(VariantVectorTest, Slicing) {
   ASSERT_TRUE(sliced != nullptr);
   EXPECT_EQ(sliced->size(), 5);
 
-  auto slicedValues = sliced->valueVector()->asFlatVector<StringView>();
+  auto slicedValues = sliced->valueChildVector()->asFlatVector<StringView>();
   EXPECT_EQ(slicedValues->valueAt(0), StringView("val2"));
 }
 

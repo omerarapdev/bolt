@@ -142,10 +142,11 @@ struct VectorReader<Variant> {
       auto v = base->template as<VariantVector>();
       if (v) {
         isVariantVector_ = true;
-        valueReader_ = std::make_unique<VectorReader<Varchar>>(
-            detail::decode(valueDecoder_, *v->valueVector()));
-        metadataReader_ = std::make_unique<VectorReader<Varchar>>(
-            detail::decode(metadataDecoder_, *v->metadataVector()));
+        // Use std::optional to avoid heap allocations per batch.
+        valueReader_.emplace(
+            detail::decode(valueDecoder_, *v->valueChildVector()));
+        metadataReader_.emplace(
+            detail::decode(metadataDecoder_, *v->metadataChildVector()));
       }
     }
   }
@@ -211,8 +212,8 @@ struct VectorReader<Variant> {
   bool isVariantVector_ = false;
   DecodedVector valueDecoder_;
   DecodedVector metadataDecoder_;
-  std::unique_ptr<VectorReader<Varchar>> valueReader_;
-  std::unique_ptr<VectorReader<Varchar>> metadataReader_;
+  std::optional<VectorReader<Varchar>> valueReader_;
+  std::optional<VectorReader<Varchar>> metadataReader_;
 };
 
 template <>

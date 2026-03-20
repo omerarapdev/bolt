@@ -436,9 +436,9 @@ struct VectorWriter<Variant> : public VectorWriterBase {
   void init(vector_t& vector, const void* /*values*/ = nullptr) {
     variantVector_ = &vector;
     valueWriter_.init(
-        static_cast<FlatVector<StringView>&>(*vector.valueVector()));
+        static_cast<FlatVector<StringView>&>(*vector.valueChildVector()));
     metadataWriter_.init(
-        static_cast<FlatVector<StringView>&>(*vector.metadataVector()));
+        static_cast<FlatVector<StringView>&>(*vector.metadataChildVector()));
   }
 
   void finish() override {
@@ -448,6 +448,13 @@ struct VectorWriter<Variant> : public VectorWriterBase {
   }
 
   VectorWriter() : proxy_(valueWriter_.proxy_, metadataWriter_.proxy_) {}
+
+  // proxy_ holds references to valueWriter_/metadataWriter_ members.
+  // Moving or copying would dangle those references.
+  VectorWriter(const VectorWriter&) = delete;
+  VectorWriter& operator=(const VectorWriter&) = delete;
+  VectorWriter(VectorWriter&&) = delete;
+  VectorWriter& operator=(VectorWriter&&) = delete;
 
   exec_out_t& current() {
     return proxy_;

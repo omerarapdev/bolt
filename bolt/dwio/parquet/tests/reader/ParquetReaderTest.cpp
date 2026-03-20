@@ -1879,18 +1879,19 @@ TEST_F(ParquetReaderTest, readVariantParquet) {
       "[1,2,3]",
       "\"hello\"",
       "null"};
-  auto decodeValue = [&](const VariantValue& value) {
+  auto decodeValue = [&](const VariantValue& value) -> std::string {
     if (value.value.empty()) {
-      return std::string("null");
+      return "null";
     }
     if (value.metadata.empty()) {
       if (simdjson::validate_utf8(value.value.data(), value.value.size())) {
         return std::string(value.value.data(), value.value.size());
       }
-      return std::string("null");
+      return "null";
     }
-    return bytedance::bolt::functions::sparksql::variant::SparkVariantReader::
-        decode(value.value, value.metadata);
+    auto decoded = bytedance::bolt::functions::sparksql::variant::
+        SparkVariantReader::decode(value.value, value.metadata);
+    return decoded.value_or("null");
   };
   simdjson::dom::parser parser;
   for (int i = 0; i < 3; ++i) {
@@ -1935,8 +1936,11 @@ TEST_F(ParquetReaderTest, readVariantParquet) {
   EXPECT_TRUE(ok3);
   EXPECT_EQ(v3, "hello");
   auto [ok4, v4] = variantGet(variants->valueAt(3), "$");
-  EXPECT_FALSE(ok4);
-  EXPECT_TRUE(v4.empty());
+  // A VARIANT encoding of JSON null correctly decodes to "null".
+  // With the std::optional decode fix, this is no longer confused with
+  // a decode failure.
+  EXPECT_TRUE(ok4);
+  EXPECT_EQ(v4, "null");
 }
 
 TEST_F(ParquetReaderTest, readVariantParquetScanSpecOrderMismatch) {
@@ -2010,12 +2014,13 @@ TEST_F(ParquetReaderTest, readVariantParquetPrimitivesSpark) {
   auto ids = row->childAt(0)->asFlatVector<int32_t>();
   auto variants = row->childAt(1)->as<VariantVector>();
 
-  auto decodeValue = [&](const VariantValue& value) {
+  auto decodeValue = [&](const VariantValue& value) -> std::string {
     if (value.value.empty()) {
-      return std::string("null");
+      return "null";
     }
-    return bytedance::bolt::functions::sparksql::variant::SparkVariantReader::
-        decode(value.value, value.metadata);
+    auto decoded = bytedance::bolt::functions::sparksql::variant::
+        SparkVariantReader::decode(value.value, value.metadata);
+    return decoded.value_or("null");
   };
 
   auto variantGet = [&](const VariantValue& value, const StringView& path) {
@@ -2084,8 +2089,10 @@ TEST_F(ParquetReaderTest, readVariantParquetPrimitivesSpark) {
   EXPECT_EQ(vQuote, "2");
 
   auto [okNull, vNull] = variantGet(variants->valueAt(11), "$");
-  EXPECT_FALSE(okNull);
-  EXPECT_TRUE(vNull.empty());
+  // JSON null is now correctly returned instead of being confused with
+  // a decode failure (fix #5/N6).
+  EXPECT_TRUE(okNull);
+  EXPECT_EQ(vNull, "null");
 }
 
 TEST_F(ParquetReaderTest, readVariantParquetNestedSpark) {
@@ -2237,7 +2244,8 @@ TEST_F(ParquetReaderTest, readVariantParquetRawParts) {
     if (!value.metadata.empty()) {
       auto decoded = bytedance::bolt::functions::sparksql::variant::
           SparkVariantReader::decode(value.value, value.metadata);
-      EXPECT_FALSE(decoded.empty());
+      EXPECT_TRUE(decoded.has_value());
+      EXPECT_FALSE(decoded->empty());
     }
   }
 }

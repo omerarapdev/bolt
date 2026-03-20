@@ -1949,21 +1949,39 @@ TypePtr importFromArrowImpl(
             return TIMESTAMP_WITH_TIME_ZONE();
           }
 
-          auto isVariant = [&]() -> bool {
-            if (childTypes.size() != 2) {
-              return false;
+          // Check for explicit Arrow extension type annotation for VARIANT.
+          // We do NOT use a heuristic based on field names because
+          // STRUCT<value VARBINARY, metadata VARBINARY> is too common and
+          // would cause false positives on legitimate structs.
+          // Callers that import Spark VARIANT data via Arrow should either:
+          // 1. Set the "ARROW:extension:name" metadata to "spark.variant", or
+          // 2. Post-process the imported ROW type into VARIANT.
+          bool isVariant = false;
+          if (arrowSchema.metadata) {
+            // Arrow C metadata is encoded as:
+            //   int32 num_pairs
+            //   (int32 key_len, key, int32 val_len, val) * num_pairs
+            const char* meta = arrowSchema.metadata;
+            int32_t numPairs;
+            memcpy(&numPairs, meta, 4);
+            meta += 4;
+            for (int32_t p = 0; p < numPairs; ++p) {
+              int32_t keyLen;
+              memcpy(&keyLen, meta, 4);
+              meta += 4;
+              std::string_view key(meta, keyLen);
+              meta += keyLen;
+              int32_t valLen;
+              memcpy(&valLen, meta, 4);
+              meta += 4;
+              std::string_view val(meta, valLen);
+              meta += valLen;
+              if (key == "ARROW:extension:name" && val == "spark.variant") {
+                isVariant = true;
+                break;
+              }
             }
-            if (!childTypes[0]->isVarbinary() ||
-                !childTypes[1]->isVarbinary()) {
-              return false;
-            }
-            auto n0 = childNames[0];
-            auto n1 = childNames[1];
-            std::transform(n0.begin(), n0.end(), n0.begin(), ::tolower);
-            std::transform(n1.begin(), n1.end(), n1.begin(), ::tolower);
-            return (n0 == "value" && n1 == "metadata") ||
-                (n0 == "metadata" && n1 == "value");
-          }();
+          }
 
           if (isVariant) {
             return VARIANT();

@@ -196,9 +196,7 @@ class SimpleFunctionAdapter : public VectorFunction {
       }
       result = reinterpret_cast<result_vector_t*>(_result.get());
 
-      if constexpr (
-          return_type_traits::isPrimitiveType &&
-          return_type_traits::typeKind != TypeKind::VARIANT) {
+      if constexpr (return_type_traits::isPrimitiveType) {
         // Avoid checking mutability during initialization.
         // EnsureWritable guarantees uniqueness and mutability hence if
         // valuesAsVoid()!= nullptr, then values is writable.

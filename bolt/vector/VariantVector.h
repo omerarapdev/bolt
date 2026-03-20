@@ -18,6 +18,13 @@ namespace bytedance::bolt {
  */
 class VariantVector : public BaseVector {
  public:
+  /// Standard child field names for the Spark VARIANT type.
+  static constexpr const char* kValueChildName = "value";
+  static constexpr const char* kMetadataChildName = "metadata";
+  /// Child indices.
+  static constexpr uint32_t kValueChildIndex = 0;
+  static constexpr uint32_t kMetadataChildIndex = 1;
+
   VariantVector(
       bolt::memory::MemoryPool* pool,
       const TypePtr& type,
@@ -68,16 +75,26 @@ class VariantVector : public BaseVector {
   }
 
   void resize(vector_size_t size, bool setNotNull = true) override {
+    // Resize parent first so that if a child resize throws (e.g. OOM),
+    // the parent length is already consistent with the intent. Children
+    // that haven't been resized yet will still have valid data for the
+    // old size, which is a safe (if stale) state.
+    BaseVector::resize(size, setNotNull);
     for (auto& child : children_) {
       child->resize(size, setNotNull);
     }
-    BaseVector::resize(size, setNotNull);
   }
 
   void unsafeResize(vector_size_t size) {
     BaseVector::resize(size);
   }
 
+  /// WARNING: VARIANT comparison is byte-level and NOT semantically correct.
+  /// The same logical value (e.g., integer 42) can have different binary
+  /// representations (INT1 vs INT4 vs INT8), which will compare as unequal.
+  /// This means GROUP BY, JOIN, DISTINCT, and ORDER BY on VARIANT columns
+  /// may produce incorrect results. Use only for internal row container
+  /// operations where byte-level comparison is acceptable.
   std::optional<int32_t> compare(
       const BaseVector* other,
       vector_size_t index,
@@ -100,6 +117,9 @@ class VariantVector : public BaseVector {
     return valueAt(index).compare(otherVariant->valueAt(otherWrappedIndex));
   }
 
+  /// WARNING: VARIANT hashing is byte-level. The same logical value encoded
+  /// differently will produce different hashes, breaking hash-based operations
+  /// like GROUP BY and JOIN. See compare() warning above.
   uint64_t hashValueAt(vector_size_t index) const override {
     if (isNullAt(index)) {
       return BaseVector::kNullHash;
@@ -122,19 +142,24 @@ class VariantVector : public BaseVector {
         std::move(slicedChildren));
   }
 
-  VectorPtr& valueVector() {
+  /// Access the child vector storing variant value blobs.
+  /// NOTE: This is NOT an override of BaseVector::valueVector() (which returns
+  /// the inner wrapped vector for Dictionary/Constant/Sequence encodings).
+  /// VariantVector is not a wrapper — it stores data in 2 child vectors.
+  VectorPtr& valueChildVector() {
     return children_[0];
   }
 
-  const VectorPtr& valueVector() const {
+  const VectorPtr& valueChildVector() const {
     return children_[0];
   }
 
-  VectorPtr& metadataVector() {
+  /// Access the child vector storing variant metadata blobs.
+  VectorPtr& metadataChildVector() {
     return children_[1];
   }
 
-  const VectorPtr& metadataVector() const {
+  const VectorPtr& metadataChildVector() const {
     return children_[1];
   }
 

@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 #include "bolt/functions/sparksql/tests/SparkFunctionBaseTest.h"
 #include "bolt/type/Variant.h"
+#include "bolt/vector/VariantVector.h"
 
 namespace bytedance::bolt::functions::sparksql::test {
 using namespace bytedance::bolt::test;
@@ -18,13 +19,22 @@ class VariantFunctionTest : public SparkFunctionBaseTest {
 };
 
 TEST_F(VariantFunctionTest, basic) {
-  // Test parse_json
-  auto result = evaluateOnce<VariantValue>(
-      "parse_json(c0)", std::optional<std::string>("{\"a\":1}"));
-  ASSERT_TRUE(result.has_value());
+  // Test parse_json — returns a VariantVector, not SimpleVector<VariantValue>,
+  // so we evaluate directly instead of using evaluateOnce<VariantValue>.
+  auto input = makeRowVector(
+      {makeNullableFlatVector<StringView>({StringView("{\"a\":1}")})});
+  auto exprSet = compileExpression("parse_json(c0)", asRowType(input->type()));
+  auto resultVec = evaluate(*exprSet, input);
+
+  ASSERT_EQ(resultVec->encoding(), VectorEncoding::Simple::VARIANT);
+  auto* variantVec = resultVec->as<VariantVector>();
+  ASSERT_NE(variantVec, nullptr);
+  ASSERT_FALSE(variantVec->isNullAt(0));
+
+  auto variant = variantVec->valueAt(0);
   // Now it's binary, so we don't expect it to match raw JSON string
-  EXPECT_NE(result->value, "{\"a\":1}");
-  EXPECT_FALSE(result->metadata.empty());
+  EXPECT_NE(std::string(variant.value.data(), variant.value.size()), "{\"a\":1}");
+  EXPECT_FALSE(variant.metadata.empty());
 
   // Test variant_get
   auto extracted = evaluateOnce<std::string>(

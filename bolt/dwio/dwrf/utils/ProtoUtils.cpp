@@ -144,10 +144,12 @@ std::shared_ptr<const Type> ProtoUtils::fromFooter(
       // NOTE: There are empty dwrf files in data warehouse that has empty
       // struct as the root type. So the assumption that struct has at least one
       // child doesn't hold.
-      if (tl.size() == 2 && names[0] == "value" && names[1] == "metadata" &&
-          tl[0]->isVarbinary() && tl[1]->isVarbinary()) {
-        return VARIANT();
-      }
+      //
+      // VARIANT promotion is NOT done automatically here because the heuristic
+      // (STRUCT<value VARBINARY, metadata VARBINARY>) can false-positive on
+      // legitimate structs.  Callers that know a column is VARIANT should set
+      // the requested type in reader options; the VariantColumnReader will
+      // handle the promotion during reading.
       return ROW(std::move(names), std::move(tl));
     }
     default:
